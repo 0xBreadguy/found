@@ -549,7 +549,7 @@ test("adapter merges mixed waves, preserves conflicting evidence privately and m
       { id: "A-1", title: "Child", status: "living" },
       {
         id: "A-2",
-        title: "Parent (1855–1920)",
+        title: "[Unknown] (1855–1920)",
         summary: "Historical SSN 999-00-0001",
         status: "cold",
       },
@@ -619,6 +619,50 @@ test("adapter merges mixed waves, preserves conflicting evidence privately and m
   expect(JSON.stringify(projectToPublicBundle(a, strict))).not.toMatch(
     /999-00-0001|privateIdentifiers|Historical SSN/,
   );
+});
+
+test("adapter prefers canonical ticket displayName over stale or placeholder wave manifests", () => {
+  const a = adaptGenealogySnapshot({
+    tickets: [
+      {
+        id: "A-9",
+        title: "Jane / Juliana (Smith) Doe (1910–1936) [Strongly Supported]",
+        status: "partial",
+      },
+      {
+        id: "A-10",
+        title: "Arthur ('Art') Vale Sr. (1881–1959, Harbor Town → River City) [Candidate]",
+        status: "complete",
+      },
+      { id: "A-11", title: "Unknown", status: "cold" },
+      { id: "A-12", title: "Maria [North?]", status: "cold" },
+      { id: "A-13", title: "Elizabeth [Unknown] Lane (b. bef. 1784)", status: "cold" },
+      { id: "A-14", title: "John West (1760/63–1833) — same person as A-6", status: "complete" },
+    ],
+    waveManifests: [
+      {
+        nodes: [
+          { id: "A-9", name: "[Unknown] (Mother of Arthur Vale)" },
+          { id: "A-10", name: "Arturo Vale" },
+          { id: "A-11", name: "Clara West" },
+          { id: "A-12", name: "[Unknown]" },
+          { id: "A-13", name: "Unknown (Wife of Thomas Lane)" },
+          { id: "A-14", name: "J. West (1760–1833)" },
+        ],
+      },
+    ],
+  });
+  const byId = new Map(a.people.map((person) => [person.id, person]));
+  expect(byId.get("p_a9")).toMatchObject({
+    displayName: "Jane / Juliana (Smith) Doe",
+    birth: { earliestYear: 1910 },
+    death: { latestYear: 1936 },
+  });
+  expect(byId.get("p_a10")?.displayName).toBe("Arthur ('Art') Vale Sr.");
+  expect(byId.get("p_a11")?.displayName).toBe("Clara West");
+  expect(byId.get("p_a12")?.displayName).toBe("Maria [North?]");
+  expect(byId.get("p_a13")?.displayName).toBe("Elizabeth [Unknown] Lane");
+  expect(byId.get("p_a14")?.displayName).toBe("John West");
 });
 
 test("fictional demo is connected, reviewed, reproducible and matches the public JSON byte for byte", async () => {

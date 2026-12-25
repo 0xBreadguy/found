@@ -100,6 +100,40 @@ function eventKind(value: string): EventKind {
 }
 const ssn = /\b\d{3}-\d{2}-\d{4}\b/g;
 const scrub = (value: string) => value.replace(ssn, "[identifier removed]");
+const epistemicTagSuffix =
+  /\s*\[(?:verified|documented|strongly[\s_-]+supported|likely|candidate|disputed|unverified|low[\s_-]+confidence)\]\s*$/i;
+
+function cleanDisplayName(raw: string): string {
+  return raw
+    .trim()
+    .replace(epistemicTagSuffix, "")
+    .replace(/\s*[—–-]\s*same person as\s+A-?\d+\s*$/i, "")
+    .trim()
+    .replace(/\s*\([^)]*\d{4}[^)]*\)(?:\s*\[[^\]]*\])?\s*$/, "")
+    .trim()
+    .replace(epistemicTagSuffix, "")
+    .trim();
+}
+
+function isPlaceholderName(name: string): boolean {
+  return (
+    !name ||
+    /^(?:\[?\s*(?:unknown|unnamed)\s*\]?|living relative|unnamed relative|unknown ancestor)(?:\s*(?:\([^)]*\)|[-–—].*))?$/i.test(
+      name,
+    )
+  );
+}
+
+function entryDisplayName(entry: Row): string {
+  let fallback = "";
+  for (const raw of [str(entry.name), str(entry.displayName), str(entry.title)]) {
+    const cleaned = cleanDisplayName(raw);
+    if (!cleaned) continue;
+    if (!isPlaceholderName(cleaned)) return cleaned;
+    if (!fallback) fallback = cleaned;
+  }
+  return fallback;
+}
 
 export function adaptGenealogySnapshot(input: GenealogySnapshotInput): PrivateArchive {
   const archive = emptyArchive(
@@ -110,34 +144,50 @@ export function adaptGenealogySnapshot(input: GenealogySnapshotInput): PrivateAr
   archive.generatedAt = input.generatedAt ?? archive.generatedAt;
   archive.mysteries = [];
   const place = registerPlaces(archive);
-  const batches = new Map<number, Row[]>();
-  function collect(value: unknown) {
+  const batches = new Map<number, { source: "ticket" | "wave"; entry: Row }[]>();
+  function collect(source: "ticket" | "wave", value: unknown) {
     const node = row(value);
     const n = slot(node.ahnentafel) ?? slot(node.id);
     if (!n) return;
     if (!batches.has(n)) batches.set(n, []);
-    batches.get(n)!.push(node);
+    batches.get(n)!.push({ source, entry: node });
   }
-  input.tickets.forEach(collect);
+  input.tickets.forEach((value) => collect("ticket", value));
   for (const wave of input.waveManifests ?? []) {
     const nodes = Array.isArray(wave) ? wave : list(row(wave).nodes);
-    nodes.forEach(collect);
+    nodes.forEach((value) => collect("wave", value));
   }
   const people = new Map<number, PrivatePerson>();
   for (const [n, batch] of [...batches].sort(([a], [b]) => a - b)) {
     // Accumulate independent events and evidence. Empty wave fields never
-    // erase a populated ticket, and later populated fields take precedence.
+    // erase a populated ticket, and later populated fields take precedence,
+    // except displayName where canonical tickets take precedence over wave
+    // manifests and placeholder labels never beat a resolved name.
     const node: Row = Object.create(null);
     const markedLiving = batch.some(
-      (entry) => entry.status === "living" || entry.livingStatus === "living",
+      ({ entry }) => entry.status === "living" || entry.livingStatus === "living",
     );
     const eventRows: Row[] = [],
       claims = new Set<string>(),
       identifiers = new Set<string>();
     const sourceRows: unknown[] = [];
-    for (const entry of batch) {
+    let resolvedTicketName = "",
+      fallbackTicketName = "",
+      resolvedWaveName = "",
+      fallbackWaveName = "";
+    for (const { source, entry } of batch) {
       for (const match of JSON.stringify(entry).matchAll(ssn)) identifiers.add(match[0]);
       const cleaned = JSON.parse(scrub(JSON.stringify(entry))) as Row;
+      const candidate = entryDisplayName(cleaned);
+      if (candidate) {
+        if (source === "ticket") {
+          if (!isPlaceholderName(candidate)) resolvedTicketName = candidate;
+          else fallbackTicketName = candidate;
+        } else {
+          if (!isPlaceholderName(candidate)) resolvedWaveName = candidate;
+          else fallbackWaveName = candidate;
+        }
+      }
       for (const [k, v] of Object.entries(cleaned))
         if (v != null && v !== "" && (!Array.isArray(v) || v.length)) node[k] = v;
       if (cleaned.statusRecommendation) node.status = cleaned.statusRecommendation;
@@ -164,7 +214,12 @@ export function adaptGenealogySnapshot(input: GenealogySnapshotInput): PrivateAr
           grade: "candidate",
         });
     }
-    const title = str(node.name) || str(node.displayName) || str(node.title);
+    const displayName =
+      resolvedTicketName ||
+      resolvedWaveName ||
+      fallbackTicketName ||
+      fallbackWaveName ||
+      "Unknown ancestor";
     const years = /\((?:c\.\s*)?(\d{4}|\?)?\s*[-–—]\s*(\d{4}|\?)?\)/.exec(str(node.title));
     const status = choose<ResearchStatus>(
       node.status,
@@ -176,7 +231,7 @@ export function adaptGenealogySnapshot(input: GenealogySnapshotInput): PrivateAr
       id: "p_a" + n,
       ahnentafel: n,
       generation: Number(node.generation) || Math.floor(Math.log2(n)) + 1,
-      displayName: title.replace(/\s*\([^)]*\d{4}[^)]*\)\s*$/, "").trim() || "Unknown ancestor",
+      displayName,
       branch: str(node.branch) || undefined,
       nameVariants: list(node.nameVariants).map(str).filter(Boolean),
       sex: choose(node.sex, ["m", "f", "u"], n === 1 ? "u" : n % 2 ? "f" : "m").toUpperCase() as
