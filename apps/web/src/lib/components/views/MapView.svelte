@@ -7,6 +7,7 @@
 	import TierMark from '../TierMark.svelte';
 	import PersonLine from '../PersonLine.svelte';
 	import type { AtlasMapHandle, RankedCorridor } from '$lib/engine';
+	import { bubbleZoomScale } from '$lib/engine';
 	import { archiveStore } from '$lib/stores/archive.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
 	import {
@@ -34,9 +35,38 @@
 	let panelTab = $state<'corridors' | 'notable'>('corridors');
 	let activeCorridorId = $state<string | null>(null);
 	let pmtilesStatus = $state<string | null>(null);
+	let hoveredPlaceId = $state<string | null>(null);
+	let hoverPos = $state<{ x: number; y: number } | null>(null);
+	let cityLabelsHost: HTMLDivElement | null = $state(null);
 
 	const placesById = $derived(new Map(bundle.places.map((p) => [p.id, p])));
 	const mappedPlaces = $derived(bundle.places.filter((p) => typeof p.lat === 'number').length);
+	const placePersonCounts = $derived.by(() => {
+		const counts = new Map<string, Set<string>>();
+		const add = (placeId: string | undefined, personId: string) => {
+			if (!placeId) return;
+			let set = counts.get(placeId);
+			if (!set) {
+				set = new Set();
+				counts.set(placeId, set);
+			}
+			set.add(personId);
+		};
+		for (const person of bundle.people) {
+			add(person.birthPlaceId, person.id);
+			add(person.deathPlaceId, person.id);
+			add(person.burialPlaceId, person.id);
+		}
+		for (const event of bundle.events) {
+			if (!event.placeId) continue;
+			for (const personId of event.personIds) add(event.placeId, personId);
+		}
+		const totals = new Map<string, number>();
+		for (const [id, set] of counts) totals.set(id, set.size);
+		return totals;
+	});
+	const hoveredPlace = $derived(hoveredPlaceId ? (placesById.get(hoveredPlaceId) ?? null) : null);
+	const hoveredCount = $derived(hoveredPlace ? (placePersonCounts.get(hoveredPlace.id) ?? 0) : 0);
 
 	// --- Corridors ---
 
@@ -328,6 +358,7 @@
 	$effect(() => {
 		const map = handle?.map;
 		const items = notablePlaces;
+		const host = cityLabelsHost;
 		if (!map) return;
 
 		const pins: Array<{ marker: maplibregl.Marker; el: HTMLButtonElement; item: NotablePlace }> = [];
@@ -343,7 +374,13 @@
 			glyph.className = 'atlas-pin-glyph';
 			const label = document.createElement('span');
 			label.className = 'atlas-pin-label';
-			label.textContent = item.label;
+			const personSpan = document.createElement('span');
+			personSpan.className = 'atlas-pin-person';
+			personSpan.textContent = item.label;
+			const placeSpan = document.createElement('span');
+			placeSpan.className = 'atlas-pin-place';
+			placeSpan.textContent = shortPlace(item.placeName, 1);
+			label.append(personSpan, placeSpan);
 			el.append(glyph, label);
 			el.addEventListener('click', (event) => {
 				event.stopPropagation();
@@ -356,26 +393,233 @@
 			pins.push({ marker, el, item });
 		}
 
+		// Reusable pool of cartographic city labels shown once the reader zooms in.
+		const MAX_CITY_LABELS = 28;
+		const cityPool: HTMLSpanElement[] = [];
+		if (host) {
+			host.replaceChildren();
+			for (let i = 0; i < MAX_CITY_LABELS; i++) {
+				const span = document.createElement('span');
+				span.className = 'city-label';
+				span.style.display = 'none';
+				host.append(span);
+				cityPool.push(span);
+			}
+		}
+
+		interface Box {
+			left: number;
+			right: number;
+			top: number;
+			bottom: number;
+		}
+		const clashes = (boxes: Box[], b: Box, padX = 6, padY = 2) =>
+			boxes.some(
+				(r) =>
+					b.left < r.right + padX &&
+					b.right > r.left - padX &&
+					b.top < r.bottom + padY &&
+					b.bottom > r.top - padY
+			);
+
+		const PRECISION_RANK: Record<string, number> = {
+			exact: 0,
+			city: 0,
+			county: 1,
+			region: 2,
+			country: 3
+		};
+
 		// Label de-cluttering: tier I always wins, tier II labels appear once the
-		// reader has zoomed in, and nothing overlaps a higher-priority label.
+		// reader has zoomed in, notable pins reveal their city name when zoomed in,
+		// and unclustered cities fill remaining clear space without collisions.
 		let frame = 0;
 		const declutter = () => {
 			frame = 0;
 			const zoom = map.getZoom();
-			const placed: DOMRect[] = [];
+			const containerEl = map.getContainer();
+			const containerRect = containerEl.getBoundingClientRect();
+			const width = containerRect.width;
+			const height = containerRect.height;
+			const placed: Box[] = [];
+			const labeledPlaceIds = new Set<string>();
+			const labeledNames: Array<{ key: string; x: number; y: number }> = [];
+			const showPlaceContext = zoom >= 3.5;
+			const compactGlyph = zoom >= 5.5;
+
 			for (const pin of pins) {
+				pin.el.classList.toggle('show-place', showPlaceContext);
+				pin.el.classList.toggle('compact-glyph', compactGlyph);
 				const wantsLabel = pin.item.tier === 1 || zoom >= 4.2;
 				if (!wantsLabel || pin.el.style.opacity === '0') {
 					pin.el.classList.add('quiet');
 					continue;
 				}
 				pin.el.classList.remove('quiet');
-				const rect = pin.el.getBoundingClientRect();
-				const clash = placed.some(
-					(r) => rect.left < r.right + 6 && rect.right > r.left - 6 && rect.top < r.bottom + 2 && rect.bottom > r.top - 2
+				const raw = pin.el.getBoundingClientRect();
+				const rect: Box = {
+					left: raw.left - containerRect.left,
+					right: raw.right - containerRect.left,
+					top: raw.top - containerRect.top,
+					bottom: raw.bottom - containerRect.top
+				};
+				if (clashes(placed, rect, 6, 2)) {
+					pin.el.classList.add('quiet');
+				} else {
+					placed.push(rect);
+					if (showPlaceContext) {
+						labeledPlaceIds.add(pin.item.placeId);
+						const shortKey = shortPlace(pin.item.placeName, 1).toLowerCase();
+						if (shortKey) {
+							labeledNames.push({
+								key: shortKey,
+								x: (rect.left + rect.right) / 2,
+								y: (rect.top + rect.bottom) / 2
+							});
+						}
+					}
+				}
+			}
+
+			// Update hovered tooltip position if active during pan/zoom
+			if (hoveredPlaceId) {
+				const hp = placesById.get(hoveredPlaceId);
+				if (hp && typeof hp.lat === 'number' && typeof hp.lng === 'number') {
+					const pt = map.project([hp.lng, hp.lat]);
+					hoverPos =
+						pt.x >= 0 && pt.x <= width && pt.y >= 0 && pt.y <= height
+							? { x: pt.x, y: pt.y }
+							: null;
+				}
+			}
+
+			if (!host || cityPool.length === 0) return;
+
+			if (zoom < 3.2 || !map.getLayer('found-places-point')) {
+				for (const el of cityPool) el.style.display = 'none';
+				return;
+			}
+
+			// Reserve floating HUD surfaces so city labels never peek half-clipped
+			// out from behind the research panel, detail card, controls, or scrubber.
+			const atlasRoot = host.parentElement;
+			const cityObstacles: Box[] = [...placed];
+			if (atlasRoot) {
+				for (const hud of atlasRoot.querySelectorAll('.panel, .detail, .controls, .scrubber')) {
+					const r = hud.getBoundingClientRect();
+					if (r.width === 0 || r.height === 0) continue;
+					cityObstacles.push({
+						left: r.left - containerRect.left,
+						right: r.right - containerRect.left,
+						top: r.top - containerRect.top,
+						bottom: r.bottom - containerRect.top
+					});
+				}
+			}
+
+			const rendered = map.queryRenderedFeatures({ layers: ['found-places-point'] });
+			interface CityCandidate {
+				placeId: string;
+				label: string;
+				precision: string;
+				personCount: number;
+				pointRadius: number;
+				isSelected: boolean;
+				lng: number;
+				lat: number;
+			}
+			const seen = new Set<string>();
+			const candidates: CityCandidate[] = [];
+			for (const feat of rendered) {
+				if (feat.geometry.type !== 'Point') continue;
+				const props = feat.properties;
+				const placeId = typeof props?.placeId === 'string' ? props.placeId : null;
+				if (!placeId || seen.has(placeId) || labeledPlaceIds.has(placeId)) continue;
+				seen.add(placeId);
+				const canonicalName = typeof props?.canonicalName === 'string' ? props.canonicalName : '';
+				const label = shortPlace(canonicalName, 1);
+				if (!label) continue;
+				const coords = feat.geometry.coordinates;
+				const lng = typeof coords[0] === 'number' ? coords[0] : NaN;
+				const lat = typeof coords[1] === 'number' ? coords[1] : NaN;
+				if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
+				candidates.push({
+					placeId,
+					label,
+					precision: typeof props?.precision === 'string' ? props.precision : 'city',
+					personCount: typeof props?.personCount === 'number' ? props.personCount : 1,
+					pointRadius: typeof props?.pointRadius === 'number' ? props.pointRadius : 4.25,
+					isSelected: props?.isSelected === true || placeId === archiveStore.selectedPlaceId,
+					lng,
+					lat
+				});
+			}
+
+			const preferCities = zoom >= 4.5;
+			candidates.sort((a, b) => {
+				if (a.isSelected !== b.isSelected) return a.isSelected ? -1 : 1;
+				if (preferCities) {
+					const ra = PRECISION_RANK[a.precision] ?? 1;
+					const rb = PRECISION_RANK[b.precision] ?? 1;
+					if (ra !== rb) return ra - rb;
+				}
+				return b.personCount - a.personCount;
+			});
+
+			const zoomScale = bubbleZoomScale(zoom);
+			let used = 0;
+			for (const item of candidates) {
+				if (used >= cityPool.length) break;
+				const pt = map.project([item.lng, item.lat]);
+				if (pt.x < 16 || pt.x > width - 16 || pt.y < 16 || pt.y > height - 16) continue;
+
+				// Avoid repeating an identical short place name nearby (e.g. duplicate
+				// archival variants of the same county/state centroid).
+				const nameKey = item.label.toLowerCase();
+				const duplicateNearby = labeledNames.some(
+					(n) => n.key === nameKey && Math.hypot(n.x - pt.x, n.y - pt.y) < 160
 				);
-				if (clash) pin.el.classList.add('quiet');
-				else placed.push(rect);
+				if (duplicateNearby) continue;
+
+				const isCoarse = item.precision === 'region' || item.precision === 'country';
+				const charW = isCoarse ? 6.4 : 6.1;
+				const estW = Math.min(180, Math.max(28, item.label.length * charW + 8));
+				const estH = isCoarse ? 13 : 15;
+				const offsetY = Math.max(3, item.pointRadius * zoomScale) + 4;
+				const top = pt.y + offsetY;
+				const rect: Box = {
+					left: pt.x - estW / 2,
+					right: pt.x + estW / 2,
+					top,
+					bottom: top + estH
+				};
+
+				if (
+					rect.left < 10 ||
+					rect.right > width - 10 ||
+					rect.top < 10 ||
+					rect.bottom > height - 10 ||
+					clashes(cityObstacles, rect, 6, 3)
+				) {
+					continue;
+				}
+				cityObstacles.push(rect);
+				labeledNames.push({ key: nameKey, x: pt.x, y: pt.y });
+
+				const el = cityPool[used++]!;
+				el.textContent = item.label;
+				el.className = isCoarse
+					? item.isSelected
+						? 'city-label city-label--coarse city-label--selected'
+						: 'city-label city-label--coarse'
+					: item.isSelected
+						? 'city-label city-label--selected'
+						: 'city-label';
+				el.style.display = 'block';
+				el.style.transform = `translate3d(${Math.round(pt.x)}px, ${Math.round(top)}px, 0) translateX(-50%)`;
+			}
+			for (let i = used; i < cityPool.length; i++) {
+				cityPool[i]!.style.display = 'none';
 			}
 		};
 		const schedule = () => {
@@ -383,15 +627,35 @@
 		};
 		map.on('move', schedule);
 		map.on('load', schedule);
+		map.on('idle', schedule);
+		map.on('sourcedata', schedule);
 		schedule();
 
 		return () => {
 			if (frame) cancelAnimationFrame(frame);
 			map.off('move', schedule);
 			map.off('load', schedule);
+			map.off('idle', schedule);
+			map.off('sourcedata', schedule);
 			for (const pin of pins) pin.marker.remove();
+			if (host) host.replaceChildren();
 		};
 	});
+
+	function handlePlaceHover(placeId: string | null) {
+		hoveredPlaceId = placeId;
+		if (!placeId || !handle) {
+			hoverPos = null;
+			return;
+		}
+		const target = placesById.get(placeId);
+		if (!target || typeof target.lat !== 'number' || typeof target.lng !== 'number') {
+			hoverPos = null;
+			return;
+		}
+		const pt = handle.map.project([target.lng, target.lat]);
+		hoverPos = { x: pt.x, y: pt.y };
+	}
 
 	// --- Misc controls ---
 
@@ -432,6 +696,7 @@
 				selectedPlaceId: archiveStore.selectedPlaceId
 			}}
 			onPlaceSelect={(id) => selectPlace(id)}
+			onPlaceHover={(id) => handlePlaceHover(id)}
 			onCorridorSelect={(id) => {
 				const corridor = archiveStore.corridors.find((c) => c.id === id);
 				if (corridor) void flyCorridor(corridor);
@@ -442,6 +707,22 @@
 			}}
 		/>
 	</div>
+
+	<div class="city-labels" bind:this={cityLabelsHost} aria-hidden="true"></div>
+
+	{#if hoveredPlace && hoverPos}
+		<div
+			class="map-tooltip"
+			role="status"
+			aria-live="off"
+			style:transform="translate3d({Math.round(hoverPos.x)}px, {Math.round(hoverPos.y - 14)}px, 0) translate(-50%, -100%)"
+		>
+			<span class="map-tooltip-name">{shortPlace(hoveredPlace.canonicalName, 2)}</span>
+			<span class="map-tooltip-meta num">
+				{hoveredCount} {hoveredCount === 1 ? 'person' : 'people'} · {hoveredPlace.precision}
+			</span>
+		</div>
+	{/if}
 
 	<!-- Research HUD: left panel -->
 	{#if panelOpen && !ui.isMobile}
@@ -734,7 +1015,7 @@
 
 	<div class="panel-foot">
 		<p class="key-row"><span class="key-arc"></span> Arc runs from origin (faint) to destination (blue)</p>
-		<p class="key-row"><span class="key-halo"></span> Dashed halo = how precisely the place is known</p>
+		<p class="key-row"><span class="key-halo"></span> Halo = how precisely the place is known</p>
 		<label class="pmtiles">
 			<Icon name="layers" size={13} />
 			<span class="truncate">{pmtilesStatus ?? 'Add a local .pmtiles basemap'}</span>
@@ -1266,6 +1547,10 @@
 		rotate: 45deg;
 		background: var(--accent);
 		box-shadow: 0 0 0 2px var(--paper);
+		transition: scale 160ms ease-out;
+	}
+	.atlas :global(.atlas-pin.compact-glyph .atlas-pin-glyph) {
+		scale: 0.78;
 	}
 	.atlas :global(.atlas-pin--2 .atlas-pin-glyph) {
 		width: 8px;
@@ -1275,6 +1560,9 @@
 		box-shadow: inset 0 0 0 1.5px var(--accent-quiet), 0 0 0 1.5px var(--paper);
 	}
 	.atlas :global(.atlas-pin-label) {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 5px;
 		padding: 2px 7px 2px 6px;
 		border-radius: var(--r-xs);
 		background: color-mix(in oklch, var(--paper) 90%, transparent);
@@ -1287,6 +1575,17 @@
 		white-space: nowrap;
 		color: var(--ink);
 	}
+	.atlas :global(.atlas-pin-place) {
+		display: none;
+		font-family: var(--font-sans);
+		font-size: 10.5px;
+		font-weight: 450;
+		letter-spacing: 0.01em;
+		color: var(--ink-3);
+	}
+	.atlas :global(.atlas-pin.show-place .atlas-pin-place) {
+		display: inline;
+	}
 	.atlas :global(.atlas-pin--2 .atlas-pin-label) {
 		font-family: var(--font-sans);
 		font-size: 11.5px;
@@ -1294,6 +1593,76 @@
 	}
 	.atlas :global(.atlas-pin.quiet .atlas-pin-label) {
 		display: none;
+	}
+
+	/* --- De-cluttered cartographic city/place labels (shown when zoomed in) --- */
+	.city-labels {
+		position: absolute;
+		inset: 0;
+		z-index: 2;
+		overflow: hidden;
+		pointer-events: none;
+	}
+	.city-labels :global(.city-label) {
+		position: absolute;
+		top: 0;
+		left: 0;
+		max-width: 180px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-family: var(--font-sans);
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 1.2;
+		letter-spacing: 0.005em;
+		color: var(--ink-2);
+		text-shadow:
+			0 0 3px var(--paper),
+			0 0 6px var(--paper),
+			1px 0 0 var(--paper),
+			-1px 0 0 var(--paper),
+			0 1px 0 var(--paper),
+			0 -1px 0 var(--paper);
+		will-change: transform;
+	}
+	.city-labels :global(.city-label--coarse) {
+		font-size: 9.5px;
+		font-weight: 500;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--ink-3);
+	}
+	.city-labels :global(.city-label--selected) {
+		color: var(--accent);
+		font-weight: 600;
+	}
+
+	.map-tooltip {
+		position: absolute;
+		top: 0;
+		left: 0;
+		z-index: 9;
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+		padding: 5px 9px;
+		border-radius: var(--r-xs);
+		background: var(--surface);
+		box-shadow: var(--shadow-float), 0 0 0 1px var(--line-strong);
+		pointer-events: none;
+		white-space: nowrap;
+	}
+	.map-tooltip-name {
+		font-size: 12px;
+		font-weight: 550;
+		color: var(--ink);
+		line-height: 1.25;
+	}
+	.map-tooltip-meta {
+		font-size: 10.5px;
+		color: var(--ink-3);
+		line-height: 1.25;
 	}
 
 	.sheet-scrim {

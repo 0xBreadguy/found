@@ -11,6 +11,14 @@ import type {
 	Place,
 	PublishedBundle
 } from '@found/core/schema';
+import {
+	CLUSTER_HALO_MULTIPLIER,
+	buildZoomScaledClusterRadius,
+	buildZoomScaledPropertyRadius,
+	buildZoomScaledStrokeWidth,
+	haloBaseRadius,
+	placeBaseRadius
+} from './map-scale';
 
 export type AtlasMapTheme = 'paper' | 'obsidian';
 export type AtlasMapProjection = 'globe' | 'mercator';
@@ -110,9 +118,9 @@ const PALETTES: Record<AtlasMapTheme, MapPalette> = {
 		landFill: '#e6e8ec',
 		landBorder: '#a3a8b1',
 		graticule: 'rgba(29, 33, 41, 0.08)',
-		haloFill: 'rgba(29, 84, 159, 0.06)',
-		haloStroke: 'rgba(29, 33, 41, 0.32)',
-		haloExactStroke: 'rgba(29, 33, 41, 0.58)',
+		haloFill: 'rgba(29, 84, 159, 0.024)',
+		haloStroke: 'rgba(29, 33, 41, 0.22)',
+		haloExactStroke: 'rgba(29, 33, 41, 0.42)',
 		arcCasing: 'rgba(245, 246, 248, 0.82)',
 		arcStart: 'rgba(29, 33, 41, 0.2)',
 		arcMid: 'rgba(40, 100, 180, 0.74)',
@@ -131,9 +139,9 @@ const PALETTES: Record<AtlasMapTheme, MapPalette> = {
 		landFill: '#1c1f26',
 		landBorder: '#424855',
 		graticule: 'rgba(230, 234, 242, 0.07)',
-		haloFill: 'rgba(107, 163, 245, 0.07)',
-		haloStroke: 'rgba(230, 234, 242, 0.3)',
-		haloExactStroke: 'rgba(230, 234, 242, 0.58)',
+		haloFill: 'rgba(107, 163, 245, 0.032)',
+		haloStroke: 'rgba(230, 234, 242, 0.22)',
+		haloExactStroke: 'rgba(230, 234, 242, 0.42)',
 		arcCasing: 'rgba(17, 19, 24, 0.84)',
 		arcStart: 'rgba(230, 234, 242, 0.2)',
 		arcMid: 'rgba(84, 136, 214, 0.76)',
@@ -324,37 +332,48 @@ function buildOfflineStyle(
 			source: 'found-world',
 			paint: {
 				'line-color': p.landBorder,
-				'line-width': ['interpolate', ['linear'], ['zoom'], 1, 0.55, 5, 1.15]
+				'line-width': ['interpolate', ['linear'], ['zoom'], 1, 0.55, 5, 1.1, 9, 1.4]
 			}
 		},
-		// Uncertainty halos (calibrated radius polygons)
+		// Precision halos: zoom-scaled proportional circles so inspecting an area
+		// scales bubbles down smoothly instead of flooding the viewport.
 		{
 			id: 'found-halos-fill',
-			type: 'fill',
+			type: 'circle',
 			source: 'found-halos',
 			paint: {
-				'fill-color': p.haloFill,
-				'fill-opacity': [
-					'case',
-					['==', ['get', 'isSelected'], true],
-					0.9,
-					['match', ['get', 'precision'], 'exact', 0.25, 'city', 0.35, 'county', 0.5, 'region', 0.65, 0.75]
-				]
-			}
-		},
-		{
-			id: 'found-halos-stroke',
-			type: 'line',
-			source: 'found-halos',
-			paint: {
-				'line-color': [
+				'circle-color': p.haloFill,
+				'circle-radius': buildZoomScaledPropertyRadius('haloRadius'),
+				'circle-stroke-color': [
 					'case',
 					['==', ['get', 'isSelected'], true],
 					p.pointHighlight,
 					['match', ['get', 'precision'], ['exact', 'city'], p.haloExactStroke, p.haloStroke]
 				],
-				'line-width': ['case', ['==', ['get', 'isSelected'], true], 1.8, 1.0],
-				'line-dasharray': [2, 2]
+				'circle-stroke-width': buildZoomScaledStrokeWidth(1.0, 0.65),
+				'circle-stroke-opacity': [
+					'interpolate',
+					['linear'],
+					['zoom'],
+					1.5,
+					['case', ['==', ['get', 'isSelected'], true], 0.9, 0.34],
+					5.0,
+					['case', ['==', ['get', 'isSelected'], true], 0.92, 0.56],
+					8.0,
+					['case', ['==', ['get', 'isSelected'], true], 0.95, 0.68]
+				]
+			}
+		},
+		// Selected place only: calibrated geodesic precision ring (±km footprint)
+		{
+			id: 'found-selected-halo-stroke',
+			type: 'line',
+			source: 'found-selected-halo',
+			paint: {
+				'line-color': p.pointHighlight,
+				'line-width': 1.45,
+				'line-opacity': 0.75,
+				'line-dasharray': [3, 2.5]
 			}
 		},
 		// Great-circle migration arcs (casing + directional gradient)
@@ -416,7 +435,7 @@ function buildOfflineStyle(
 				]
 			}
 		},
-		// Clustered place markers
+		// Clustered place markers (scale down with zoom while preserving proportions)
 		{
 			id: 'found-places-cluster-halo',
 			type: 'circle',
@@ -424,7 +443,7 @@ function buildOfflineStyle(
 			filter: ['has', 'point_count'],
 			paint: {
 				'circle-color': p.clusterOuter,
-				'circle-radius': ['step', ['get', 'point_count'], 18, 5, 22, 15, 27]
+				'circle-radius': buildZoomScaledClusterRadius(CLUSTER_HALO_MULTIPLIER)
 			}
 		},
 		{
@@ -434,12 +453,12 @@ function buildOfflineStyle(
 			filter: ['has', 'point_count'],
 			paint: {
 				'circle-color': p.clusterInner,
-				'circle-radius': ['step', ['get', 'point_count'], 10, 5, 13, 15, 16],
+				'circle-radius': buildZoomScaledClusterRadius(1),
 				'circle-stroke-color': p.pointStroke,
-				'circle-stroke-width': 1.6
+				'circle-stroke-width': buildZoomScaledStrokeWidth(1.6, 0.9)
 			}
 		},
-		// Individual place points
+		// Individual place points (scale down with zoom, proportional to personCount)
 		{
 			id: 'found-places-point',
 			type: 'circle',
@@ -454,16 +473,20 @@ function buildOfflineStyle(
 					p.pointHighlight,
 					p.pointFill
 				],
-				'circle-radius': [
-					'case',
-					['==', ['get', 'isSelected'], true],
-					7.5,
-					['==', ['get', 'isPersonMatch'], true],
-					6.2,
-					['interpolate', ['linear'], ['get', 'personCount'], 1, 4.2, 10, 7.2]
-				],
+				'circle-radius': buildZoomScaledPropertyRadius('pointRadius'),
 				'circle-stroke-color': p.pointStroke,
-				'circle-stroke-width': 1.6
+				'circle-stroke-width': buildZoomScaledStrokeWidth(1.6, 0.85)
+			}
+		},
+		// Invisible hit target so scaled-down city dots remain easy to hover and click
+		{
+			id: 'found-places-point-hit',
+			type: 'circle',
+			source: 'found-places',
+			filter: ['!', ['has', 'point_count']],
+			paint: {
+				'circle-color': 'rgba(0, 0, 0, 0)',
+				'circle-radius': buildZoomScaledPropertyRadius('pointRadius', 9)
 			}
 		}
 	];
@@ -484,6 +507,10 @@ function buildOfflineStyle(
 				type: 'geojson',
 				data: EMPTY_FC
 			},
+			'found-selected-halo': {
+				type: 'geojson',
+				data: EMPTY_FC
+			},
 			'found-corridors': {
 				type: 'geojson',
 				data: EMPTY_FC,
@@ -493,8 +520,11 @@ function buildOfflineStyle(
 				type: 'geojson',
 				data: EMPTY_FC,
 				cluster: true,
-				clusterMaxZoom: 6,
-				clusterRadius: 36
+				clusterMaxZoom: 5,
+				clusterRadius: 26,
+				clusterProperties: {
+					totalPeople: ['+', ['get', 'personCount']]
+				}
 			}
 		},
 		layers
@@ -506,7 +536,8 @@ function buildFilteredMapGeoJson(
 	filters: AtlasMapFilters = {}
 ): {
 	placesFc: GeoJSON.FeatureCollection<GeoJSON.Point>;
-	halosFc: GeoJSON.FeatureCollection<GeoJSON.Polygon>;
+	halosFc: GeoJSON.FeatureCollection<GeoJSON.Point>;
+	selectedHaloFc: GeoJSON.FeatureCollection<GeoJSON.Polygon>;
 	corridorsFc: GeoJSON.FeatureCollection<GeoJSON.LineString>;
 	corridorCoords: [number, number][];
 } {
@@ -575,7 +606,8 @@ function buildFilteredMapGeoJson(
 	const hasActiveFilters = Boolean(yearRange || branchFilter || epistemicFilter);
 
 	const placeFeatures: GeoJSON.Feature<GeoJSON.Point>[] = [];
-	const haloFeatures: GeoJSON.Feature<GeoJSON.Polygon>[] = [];
+	const haloFeatures: GeoJSON.Feature<GeoJSON.Point>[] = [];
+	const selectedHaloFeatures: GeoJSON.Feature<GeoJSON.Polygon>[] = [];
 
 	for (const place of bundle.places) {
 		if (typeof place.lat !== 'number' || typeof place.lng !== 'number') continue;
@@ -586,6 +618,10 @@ function buildFilteredMapGeoJson(
 
 		const isSelected = place.id === selectedPlaceId;
 		const isPersonMatch = selectedPersonPlaces.has(place.id);
+		const effectiveCount = Math.max(1, personCount);
+		const emphasis = isSelected ? 'selected' : isPersonMatch ? 'personMatch' : 'default';
+		const pointRadius = placeBaseRadius(effectiveCount, emphasis);
+		const haloRadius = haloBaseRadius(place.uncertaintyRadiusKm, place.precision);
 
 		placeFeatures.push({
 			type: 'Feature',
@@ -595,7 +631,8 @@ function buildFilteredMapGeoJson(
 				country: place.country,
 				precision: place.precision,
 				uncertaintyRadiusKm: place.uncertaintyRadiusKm,
-				personCount: Math.max(1, personCount),
+				personCount: effectiveCount,
+				pointRadius,
 				isSelected,
 				isPersonMatch
 			},
@@ -605,14 +642,6 @@ function buildFilteredMapGeoJson(
 			}
 		});
 
-		// Render calibrated uncertainty halo (exact/city get tighter ring; county/region/country get full halo)
-		const visualRadiusKm =
-			place.precision === 'exact'
-				? Math.max(4, place.uncertaintyRadiusKm)
-				: place.precision === 'city'
-					? Math.max(12, place.uncertaintyRadiusKm)
-					: Math.max(25, place.uncertaintyRadiusKm);
-
 		haloFeatures.push({
 			type: 'Feature',
 			properties: {
@@ -620,13 +649,37 @@ function buildFilteredMapGeoJson(
 				canonicalName: place.canonicalName,
 				precision: place.precision,
 				uncertaintyRadiusKm: place.uncertaintyRadiusKm,
+				haloRadius,
 				isSelected
 			},
 			geometry: {
-				type: 'Polygon',
-				coordinates: [createGeodesicCircleRing(place.lng, place.lat, visualRadiusKm)]
+				type: 'Point',
+				coordinates: [place.lng, place.lat]
 			}
 		});
+
+		if (isSelected) {
+			const visualRadiusKm =
+				place.precision === 'exact'
+					? Math.max(4, place.uncertaintyRadiusKm)
+					: place.precision === 'city'
+						? Math.max(12, place.uncertaintyRadiusKm)
+						: Math.max(25, place.uncertaintyRadiusKm);
+
+			selectedHaloFeatures.push({
+				type: 'Feature',
+				properties: {
+					placeId: place.id,
+					canonicalName: place.canonicalName,
+					precision: place.precision,
+					uncertaintyRadiusKm: place.uncertaintyRadiusKm
+				},
+				geometry: {
+					type: 'Polygon',
+					coordinates: [createGeodesicCircleRing(place.lng, place.lat, visualRadiusKm)]
+				}
+			});
+		}
 	}
 
 	const corridorFeatures: GeoJSON.Feature<GeoJSON.LineString>[] = [];
@@ -674,6 +727,7 @@ function buildFilteredMapGeoJson(
 	return {
 		placesFc: { type: 'FeatureCollection', features: placeFeatures },
 		halosFc: { type: 'FeatureCollection', features: haloFeatures },
+		selectedHaloFc: { type: 'FeatureCollection', features: selectedHaloFeatures },
 		corridorsFc: { type: 'FeatureCollection', features: corridorFeatures },
 		corridorCoords
 	};
@@ -725,21 +779,20 @@ export function createAtlasMap(
 		if (!latestBundle) return;
 		const placesSrc = map.getSource('found-places') as GeoJSONSource | undefined;
 		const halosSrc = map.getSource('found-halos') as GeoJSONSource | undefined;
+		const selectedHaloSrc = map.getSource('found-selected-halo') as GeoJSONSource | undefined;
 		const corridorsSrc = map.getSource('found-corridors') as GeoJSONSource | undefined;
 		// `isStyleLoaded()` is also false while tiles or a previous `setData` are
 		// still settling, so it cannot gate updates: during a filter drag or
 		// playback that dropped frames and left the map a step behind. A source
 		// that exists accepts data; only a missing one has to wait.
-		if (!placesSrc || !halosSrc || !corridorsSrc) {
+		if (!placesSrc || !halosSrc || !selectedHaloSrc || !corridorsSrc) {
 			pendingSync = true;
 			return;
 		}
 		pendingSync = false;
 
-		const { placesFc, halosFc, corridorsFc, corridorCoords } = buildFilteredMapGeoJson(
-			latestBundle,
-			latestFilters
-		);
+		const { placesFc, halosFc, selectedHaloFc, corridorsFc, corridorCoords } =
+			buildFilteredMapGeoJson(latestBundle, latestFilters);
 
 		lastCounts = {
 			places: placesFc.features.length,
@@ -750,6 +803,7 @@ export function createAtlasMap(
 
 		placesSrc.setData(placesFc);
 		halosSrc.setData(halosFc);
+		selectedHaloSrc.setData(selectedHaloFc);
 		corridorsSrc.setData(corridorsFc);
 	};
 
@@ -865,7 +919,7 @@ export function createAtlasMap(
 			}
 		});
 
-		map.on('click', 'found-places-point', (e) => {
+		map.on('click', 'found-places-point-hit', (e) => {
 			const placeId = e.features?.[0]?.properties?.placeId;
 			if (typeof placeId === 'string') {
 				options.onPlaceSelect?.(placeId);
@@ -879,13 +933,18 @@ export function createAtlasMap(
 			}
 		});
 
-		map.on('mouseenter', 'found-places-point', (e) => {
+		map.on('mouseenter', 'found-places-point-hit', (e) => {
 			map.getCanvas().style.cursor = 'pointer';
 			const placeId = e.features?.[0]?.properties?.placeId;
 			if (typeof placeId === 'string') options.onPlaceHover?.(placeId);
 		});
 
-		map.on('mouseleave', 'found-places-point', () => {
+		map.on('mousemove', 'found-places-point-hit', (e) => {
+			const placeId = e.features?.[0]?.properties?.placeId;
+			if (typeof placeId === 'string') options.onPlaceHover?.(placeId);
+		});
+
+		map.on('mouseleave', 'found-places-point-hit', () => {
 			map.getCanvas().style.cursor = '';
 			options.onPlaceHover?.(null);
 		});
