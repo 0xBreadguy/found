@@ -1,6 +1,14 @@
 import type { PrivatePerson } from "./schema";
 
-export function collectProtectedLivingNames(people: PrivatePerson[], hiddenIds: Set<string>): string[] {
+export type ProtectedNamePerson = Pick<
+  PrivatePerson,
+  "id" | "displayName" | "givenName" | "surname" | "maidenName" | "nameVariants"
+>;
+
+export function collectProtectedLivingNames(
+  people: readonly ProtectedNamePerson[],
+  hiddenIds: Set<string>,
+): string[] {
   const names = new Set<string>();
   function add(value: string) {
     const name = value.normalize("NFKC").trim().replace(/\s+/g, " ");
@@ -19,14 +27,19 @@ export function collectProtectedLivingNames(people: PrivatePerson[], hiddenIds: 
   return [...names];
 }
 
-// Fold only the vocabulary. A global /i would also make \p{Lu} match lowercase prose.
-const fold = (words: string) => words.replace(/[a-z]/g, (c) => "[" + c + c.toUpperCase() + "]");
-const prose = fold("at|in|on|of|to|by|for|and|or|from|with|near|around|about|until|before|after");
-const suffix = fold("street|avenue|ave|road|rd|boulevard|blvd|lane|ln|drive|dr|court|ct|way|circle|cir|terrace|ter|place|pl|parkway|pkwy|highway|hwy|trail|trl");
+const prose = "at|in|on|of|to|by|for|and|or|from|with|near|around|about|until|before|after";
+const suffix =
+  "street|avenue|ave|road|rd|boulevard|blvd|lane|ln|drive|dr|court|ct|way|circle|cir|terrace|ter|place|pl|parkway|pkwy|highway|hwy|trail|trl";
+// Matches case-insensitive street addresses (e.g. "123 main street", "123 Oak St. Chicago", "123 Main St. Apt 4")
+// while excluding year/preposition prose ("1842 at St. Mary's", "1842 in the town of St. Louis", "1861 and fought all the way")
+// and bare year + saint/city pairs ("1842 St. Louis").
 export const streetAddressPattern = new RegExp(
-  "\\b\\d{1,6}[a-zA-Z]?\\s+(?!(?:" + prose + ")\\b)" +
-  "(?:[\\p{Lu}\\d][\\p{L}\\d.'’-]*\\s+){1,6}(?:" + suffix + "|[Ss][Tt](?!\\.\\s*\\p{Lu}))\\b\\.?",
-  "gu",
+  "\\b(?!(?:1[5-9]|20)\\d{2}\\s+st\\.?\\s+\\p{L})\\d{1,6}[a-z]?\\s+(?!(?:" +
+    prose +
+    ")\\b)(?:[\\p{L}\\d.'’-]+\\s+){1,6}(?:" +
+    suffix +
+    "|st(?!\\.?\\s+(?:louis|mary'?s?|paul|peter|john|joseph|charles|clair|francis|james|jude|luke|mark|michael|patrick|stephen|thomas)\\b))\\b\\.?",
+  "giu",
 );
 
 const patterns: [string, RegExp][] = [

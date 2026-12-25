@@ -13,8 +13,10 @@
 
 	const status = $derived(archiveStore.intakeStatus);
 	const maxBytes = $derived(status.maxUploadBytes ?? 25 * 1024 * 1024);
-	/** One submission travels as a single request, so the files share one budget. */
-	const maxTotal = $derived(status.maxRequestBytes ?? 31 * 1024 * 1024);
+	/** One submission travels as a single request; reserve 1 MiB for multipart headers and metadata. */
+	const maxTotal = $derived(
+		Math.max(1024 * 1024, (status.maxRequestBytes ?? 31 * 1024 * 1024) - 1024 * 1024)
+	);
 	const maxFiles = $derived(status.maxFiles ?? 8);
 	const accept = $derived(status.acceptedTypes?.join(',') ?? 'image/*,application/pdf');
 

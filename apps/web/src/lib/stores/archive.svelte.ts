@@ -198,6 +198,7 @@ export class ArchiveStore {
 	modalState = $state<ModalState>(null);
 	opfsAvailable = $state<boolean>(false);
 	hasOpfsSaved = $state<boolean>(false);
+	lastOpfsSaveSucceeded = $state<boolean>(false);
 
 	private initialized = false;
 
@@ -543,10 +544,12 @@ export class ArchiveStore {
 		try {
 			const result = await loadBundleFromFile(file);
 			this.applyBundle(result.bundle, 'local-file', result.sourceLabel, result.warnings);
+			this.lastOpfsSaveSucceeded = false;
 			if (options.persistToOpfs && this.opfsAvailable) {
 				// `blob:` pictures die with the tab and would fail validation on the
 				// way back in, so the saved copy is the archive without them.
 				const saved = await saveToOpfs(result.persistableBundle, result.sourceLabel);
+				this.lastOpfsSaveSucceeded = saved;
 				if (saved) this.hasOpfsSaved = true;
 			}
 			this.modalState = null;
@@ -570,7 +573,17 @@ export class ArchiveStore {
 				return false;
 			}
 			revokeActiveMediaUrls();
-			this.applyBundle(saved.bundle, 'local-file', `${saved.sourceLabel} (local browser storage)`);
+			// Re-run restored OPFS bundles through the local worker pipeline so older
+			// saved snapshots cannot bypass strict local re-redaction or hosted-media stripping.
+			let restoredBundle = saved.bundle;
+			if (restoredBundle.projectionMode !== 'public-strict' || restoredBundle.media.length > 0) {
+				const file = new File([JSON.stringify(restoredBundle)], 'restored.json', {
+					type: 'application/json'
+				});
+				const sanitized = await loadBundleFromFile(file);
+				restoredBundle = sanitized.bundle;
+			}
+			this.applyBundle(restoredBundle, 'local-file', `${saved.sourceLabel} (local browser storage)`);
 			this.hasOpfsSaved = true;
 			return true;
 		} catch (err) {

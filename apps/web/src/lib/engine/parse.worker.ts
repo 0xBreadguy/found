@@ -3,6 +3,7 @@
 import { unzipSync } from 'fflate';
 import {
 	assertSupportedSchemaVersion,
+	collectProtectedLivingNames,
 	parseGedcomToArchive,
 	projectToPublicBundle,
 	scanTextForPii,
@@ -121,15 +122,8 @@ function redactLivingForLocalView(bundle: PublishedBundle): { bundle: PublishedB
 	}
 
 	const living = new Set(bundle.people.filter((p) => p.isLiving).map((p) => p.id));
-	const names: string[] = [];
-	for (const p of named) {
-		names.push(p.displayName, ...(p.nameVariants ?? []));
-		if (p.givenName && p.surname) names.push(`${p.givenName} ${p.surname}`);
-		if (p.givenName && p.maidenName) names.push(`${p.givenName} ${p.maidenName}`);
-	}
-	// A four-letter floor avoids withholding half the archive over a relative
-	// recorded only as "Al".
-	const scanNames = names.filter((n) => n.trim().length >= 4);
+	// Reuse core's shared name collector (catches 3+ word short forms & variants).
+	const scanNames = collectProtectedLivingNames(named, living).filter((n) => n.trim().length >= 4);
 	const namesLiving = (value: unknown): boolean => {
 		if (scanNames.length === 0 || value === undefined) return false;
 		const text = typeof value === 'string' ? value : JSON.stringify(value);
@@ -188,8 +182,13 @@ function redactLivingForLocalView(bundle: PublishedBundle): { bundle: PublishedB
 		return personIds.length > 0 ? [{ ...c, personIds, count: personIds.length }] : [];
 	});
 
+	const safeTitle = namesLiving(bundle.title) ? 'Imported Family Archive' : bundle.title;
+	const safeSubtitle = namesLiving(bundle.subtitle) ? undefined : bundle.subtitle;
+
 	const redacted = rebrand(bundle, {
 		projectionMode: 'public-strict',
+		title: safeTitle,
+		subtitle: safeSubtitle,
 		people,
 		relationships,
 		events,
@@ -292,78 +291,6 @@ interface GedcomObject {
 	people: Set<string>;
 }
 
-/**
- * Collects the multimedia links of a GEDCOM file: `OBJE` records and inline
- * `OBJE` structures, each with the individuals they hang from. Only the
- * person → file association is read; the core parser owns everything else.
- */
-function readGedcomObjects(text: string): GedcomObject[] {
-	const records = new Map<string, GedcomObject>();
-	const inline: GedcomObject[] = [];
-	const links: Array<{ person: string; pointer: string; primary: boolean }> = [];
-
-	let person: string | null = null;
-	let record: GedcomObject | null = null;
-	let attached: GedcomObject | null = null;
-	let link: { person: string; pointer: string; primary: boolean } | null = null;
-
-	for (const raw of text.split(/\r\n?|\n/)) {
-		const match = /^\s*(\d+)\s+(?:(@[^@\s]+@)\s+)?(\S+)(?:\s(.*))?$/.exec(raw);
-		if (!match) continue;
-		const level = Number(match[1]);
-		const xref = match[2];
-		const tag = match[3]!.toUpperCase();
-		const value = (match[4] ?? '').trim();
-
-		if (level === 0) {
-			person = tag === 'INDI' && xref ? xref.slice(1, -1) : null;
-			record = null;
-			attached = null;
-			link = null;
-			if (tag === 'OBJE' && xref) {
-				record = { file: '', primary: false, people: new Set() };
-				records.set(xref, record);
-			}
-			continue;
-		}
-
-		if (record) {
-			if (tag === 'FILE' && level === 1 && !record.file) record.file = value;
-			else if (tag === 'TITL' && !record.title) record.title = value;
-			else if (tag === '_PRIM' && /^y/i.test(value)) record.primary = true;
-			continue;
-		}
-
-		if (!person) continue;
-		if (level === 1) {
-			attached = null;
-			link = null;
-			if (tag !== 'OBJE') continue;
-			if (/^@[^@\s]+@$/.test(value)) {
-				link = { person, pointer: value, primary: false };
-				links.push(link);
-			} else {
-				attached = { file: '', primary: false, people: new Set([person]) };
-				inline.push(attached);
-			}
-		} else if (attached) {
-			if (tag === 'FILE' && !attached.file) attached.file = value;
-			else if (tag === 'TITL' && !attached.title) attached.title = value;
-			else if (tag === '_PRIM' && /^y/i.test(value)) attached.primary = true;
-		} else if (link && tag === '_PRIM' && /^y/i.test(value)) {
-			link.primary = true;
-		}
-	}
-
-	for (const { person: who, pointer, primary } of links) {
-		const target = records.get(pointer);
-		if (!target) continue;
-		target.people.add(who);
-		if (primary) target.primary = true;
-	}
-	return [...records.values(), ...inline].filter((o) => o.file && o.people.size > 0);
-}
-
 function guessCategory(label: string, mimeType: string): MediaCategory {
 	if (/census/i.test(label)) return 'census';
 	if (/grave|headstone|tomb|cemetery|burial/i.test(label)) return 'headstone';
@@ -395,50 +322,61 @@ function parseGedcomPayload(text: string, fileName: string, referenceYear: numbe
 	// Should the projection itself ever publish GEDCOM media, it is the authority.
 	if (bundle.media.length > 0) return { bundle, warnings, wanted: wantedFromBundle(bundle) };
 
-	// GEDCOM pictures. Core's strict projection withholds them (no reviewed
-	// caption, EXIF not stripped), which is right for publishing and wrong for
-	// someone looking at their own file on their own device. Here a file is kept
-	// only when every individual it hangs from is a published, deceased person,
-	// and its caption is used only when it names nobody who was withheld.
+	// GEDCOM pictures: rely exclusively on core's parsed archive.media (which already
+	// enforces RESN CONFIDENTIAL/PRIVACY). Aggregate mentions across all entries pointing
+	// to the same normalized file path so any file shared with a living or restricted
+	// person is withheld completely.
 	const wanted = new Map<string, string[]>();
 	const shown = new Map(
 		bundle.people.filter((p) => !p.isLiving && !p.isRedactedPlaceholder).map((p) => [p.id, p])
 	);
-	const shownIds = new Set(bundle.people.map((p) => p.id));
-	const withheld = archive.people
-		.filter((p) => !shown.has(p.id))
-		.flatMap((p) => [p.displayName, ...(p.nameVariants ?? [])])
-		.filter((n) => typeof n === 'string' && n.trim().length >= 4);
+	const hiddenIds = new Set(archive.people.filter((p) => !shown.has(p.id)).map((p) => p.id));
+	const withheld = collectProtectedLivingNames(archive.people, hiddenIds).filter(
+		(n) => n.trim().length >= 4
+	);
+
+	const grouped = new Map<
+		string,
+		{ src: string; caption: string; category: MediaCategory; mimeType: string; mentions: Set<string> }
+	>();
+	for (const m of archive.media) {
+		const key = normalizePath(m.src);
+		const mimeType = MIME_BY_EXT[getExtension(m.src)];
+		if (!key || !mimeType) continue;
+		const existing = grouped.get(key);
+		if (existing) {
+			for (const pid of m.mentions) existing.mentions.add(pid);
+		} else {
+			grouped.set(key, {
+				src: m.src,
+				caption: m.privateCaption || m.src,
+				category: m.category,
+				mimeType,
+				mentions: new Set(m.mentions)
+			});
+		}
+	}
+
 	const media: PublicMediaItem[] = [];
-
-	for (const object of readGedcomObjects(text)) {
-		const mimeType = MIME_BY_EXT[getExtension(object.file)];
-		if (!mimeType) continue;
-		// The core parser names people `p_<pointer>`.
-		const mentions = [...object.people].map((pointer) => `p_${pointer}`);
-		if (!mentions.every((id) => shown.has(id))) continue;
-		if (mentions.some((id) => !shownIds.has(id))) continue;
-
-		const basename = object.file.replace(/\\/g, '/').split('/').pop() ?? object.file;
-		const label = object.title?.trim() || basename;
+	for (const [key, entry] of grouped) {
+		const mentions = [...entry.mentions];
+		if (mentions.length === 0 || !mentions.every((id) => shown.has(id))) continue;
+		const basename = entry.src.replace(/\\/g, '/').split('/').pop() ?? entry.src;
+		const label = entry.caption.trim() || basename;
 		const subject = shown.get(mentions[0]!)!.displayName;
-		const category = object.primary ? 'portrait' : guessCategory(label, mimeType);
-		const fallback = mimeType === 'application/pdf' ? `Document — ${subject}` : `Photograph — ${subject}`;
+		const category = entry.category || guessCategory(label, entry.mimeType);
+		const fallback =
+			entry.mimeType === 'application/pdf' ? `Document — ${subject}` : `Photograph — ${subject}`;
 		const item: PublicMediaItem = {
 			id: `m_local_${media.length + 1}`,
 			category,
-			src: object.file,
-			mimeType,
+			src: entry.src,
+			mimeType: entry.mimeType,
 			caption: scanTextForPii(label, withheld).clean ? label : fallback,
 			mentions
 		};
-		if (object.primary) media.unshift(item);
-		else media.push(item);
-
-		const key = normalizePath(object.file);
-		const ids = wanted.get(key);
-		if (ids) ids.push(item.id);
-		else wanted.set(key, [item.id]);
+		media.push(item);
+		wanted.set(key, [item.id]);
 	}
 
 	if (media.length > 0) {

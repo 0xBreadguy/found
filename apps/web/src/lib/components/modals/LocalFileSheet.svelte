@@ -24,9 +24,11 @@
 			freshArchive();
 			const photos = archiveStore.bundle?.media.length ?? 0;
 			ui.toast(
-				keep && archiveStore.hasOpfsSaved && photos > 0
+				keep && archiveStore.lastOpfsSaveSucceeded && photos > 0
 					? `Opened ${file.name}. The tree is saved in this browser; its ${photos === 1 ? 'photograph stays' : `${photos} photographs stay`} with this tab only`
-					: `Opened ${file.name} on this device`
+					: keep && archiveStore.lastOpfsSaveSucceeded
+						? `Opened ${file.name} and saved a copy in this browser`
+						: `Opened ${file.name} on this device`
 			);
 		}
 	}

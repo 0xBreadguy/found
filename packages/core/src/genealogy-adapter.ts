@@ -64,7 +64,9 @@ export function evidenceSlots(filename: string): number[] {
 
 function citationText(value: unknown): string {
   const text = str(value);
-  return /^https?:\/\//i.test(text) ? text.split(/[?#]|%(?:25)*(?:3f|23)/i, 1)[0]! : text;
+  return text.replace(/https?:\/\/[^\s<>)"']+/gi, (url) =>
+    url.split(/[?#]|%(?:25)*(?:3f|23)/i, 1)[0]!,
+  );
 }
 
 const relative = /\b(?:child|children|daughter|son|grandchild|granddaughter|grandson|spouse|wife|husband|parent|father|mother|sibling|brother|sister)\b/;
@@ -227,10 +229,10 @@ export function adaptGenealogySnapshot(input: GenealogySnapshotInput): PrivateAr
     const seen = new Set<string>();
     for (const e of eventRows) {
       const type = str(e.type ?? e.event ?? e.kind);
-      const privateOnly = relativeBirth(
-        [e.type, e.event, e.kind, e.description, e.note, e.dateNote].map(str).join(" "),
-      );
-      const kind = privateOnly ? "other" : eventKind(type);
+      const own = eventKind(type);
+      const notes = [e.description, e.note, e.dateNote].map(str).join(" ");
+      const privateOnly = relativeBirth(type) || (own === "other" && relativeBirth(notes));
+      const kind = privateOnly ? "other" : own;
       const date = str(e.date) ? parseFuzzyDate(str(e.date)) : undefined;
       const canonical = str(e.canonicalPlace ?? e.label);
       const label =
