@@ -1,0 +1,212 @@
+// Can private or unreviewed text ever reach a published artifact?
+//
+// One claim moves through proposed -> cited -> reviewed -> publishable ->
+// published. Its text can change, and a living person can be recognized in it,
+// at any point, including after publication.
+//
+// Written in Spock 0.20 (https://github.com/leostera/spock):
+//   spock check specs/publish-lifecycle.spk --exact
+// src/spock-verifier.ts explores the same machine without Spock installed. Its
+// tests pin the state counts of both, so change the two files together.
+
+// Contents the text can take. Equal numbers mean equal content hashes.
+const TEXTS: Int;
+type Text = 0..TEXTS;
+
+// Each rule below can be switched off, to show that an invariant depends on it.
+const EDIT_REVOKES: Bool;
+const FLAG_REVOKES: Bool;
+const REVIEW_NEEDS_CITATION: Bool;
+const PUBLISH_NEEDS_CLEAN_TEXT: Bool;
+
+type Mode = | PublicStrict | FamilyPasscode
+type Stage = | Proposed | Cited | Reviewed | Publishable | Published
+
+struct State {
+    mode: Mode,
+    // A redacted placeholder makes no claim, so it needs no citation.
+    redacted: Bool,
+    stage: Stage,
+    cited: Bool,
+    currentContentHash: Text,
+    reviewedContentHash: Option<Text>,
+    livingMention: Bool,
+    pii: Bool,
+}
+
+impl State {
+    action init() -> State {
+        let mode = one_of({PublicStrict, FamilyPasscode});
+        let redacted = one_of({false, true});
+        let pii = one_of({false, true});
+        State {
+            mode: mode,
+            redacted: redacted,
+            stage: Proposed,
+            cited: false,
+            currentContentHash: 0,
+            reviewedContentHash: None,
+            livingMention: false,
+            pii: pii,
+        }
+    }
+
+    // Back to the start: the citation and review covered the old text.
+    fn revoked(self) -> State {
+        Self { ..self, stage: Proposed, cited: false, reviewedContentHash: None }
+    }
+
+    fn after_edit(self) -> State {
+        if EDIT_REVOKES { self.revoked() } else { self }
+    }
+
+    action addCitation(self) -> State {
+        require self.stage == Proposed;
+        Self { ..self, stage: Cited, cited: true }
+    }
+
+    action reviewText(self) -> State {
+        require self.stage == Cited
+            || (self.stage == Proposed && (self.redacted || !REVIEW_NEEDS_CITATION));
+        Self { ..self, stage: Reviewed, reviewedContentHash: Some(self.currentContentHash) }
+    }
+
+    // An edit can add or remove PII, and can restore an earlier text.
+    action editText(self, text: Text, pii: Bool) -> State {
+        require text != self.currentContentHash;
+        let s = self.after_edit();
+        Self { ..s, currentContentHash: text, pii: pii }
+    }
+
+    // Someone named in the text turns out to be living. The text is unchanged.
+    action flagLivingMention(self) -> State {
+        require !self.livingMention;
+        let s = if FLAG_REVOKES { self.revoked() } else { self };
+        Self { ..s, livingMention: true }
+    }
+
+    // Removing the mention is itself a text edit.
+    action stripLivingMention(self, text: Text) -> State {
+        require self.livingMention && text != self.currentContentHash;
+        let s = self.after_edit();
+        Self { ..s, currentContentHash: text, livingMention: false }
+    }
+
+    fn clean(self) -> Bool {
+        !self.pii && (self.mode == FamilyPasscode || !self.livingMention)
+    }
+
+    action markPublishable(self) -> State {
+        require self.stage == Reviewed;
+        require self.reviewedContentHash == Some(self.currentContentHash);
+        require self.clean() || !PUBLISH_NEEDS_CLEAN_TEXT;
+        Self { ..self, stage: Publishable }
+    }
+
+    // Checked again at the last moment rather than trusting the stage.
+    action publish(self) -> State {
+        require self.stage == Publishable;
+        require self.reviewedContentHash == Some(self.currentContentHash);
+        require self.clean() || !PUBLISH_NEEDS_CLEAN_TEXT;
+        Self { ..self, stage: Published }
+    }
+
+    action unpublish(self) -> State {
+        require self.stage == Published;
+        Self { ..self, stage: Reviewed }
+    }
+
+    action next(self) -> State {
+        any {
+            self.addCitation(),
+            self.reviewText(),
+            any text: Text, pii: Bool { self.editText(text, pii) },
+            self.flagLivingMention(),
+            any text: Text { self.stripLivingMention(text) },
+            self.markPublishable(),
+            self.publish(),
+            self.unpublish(),
+        }
+    }
+
+    // --- What must hold ---
+
+    fn InvNoStaleHashPublished(self) -> Bool {
+        self.stage == Published ==> self.reviewedContentHash == Some(self.currentContentHash)
+    }
+
+    fn InvNoUncitedPublished(self) -> Bool {
+        self.stage == Published ==> self.cited || self.redacted
+    }
+
+    // PII is refused in both modes, which is stronger than public-strict needs.
+    fn InvNoLivingLeakPublished(self) -> Bool {
+        self.stage == Published ==> self.clean()
+    }
+
+    fn InvMonotonicRevocation(self, next: State) -> Bool {
+        next.currentContentHash != self.currentContentHash
+            ==> next.stage == Proposed && next.reviewedContentHash == None
+    }
+
+    // Guards against a vacuous pass: publishing stays possible from anywhere.
+    fn can_always_publish() -> Temporal {
+        always(possibly(fn(s: State) { s.stage == Published }))
+    }
+}
+
+model lifecycle {
+    const TEXTS = 3;
+    const EDIT_REVOKES = true;
+    const FLAG_REVOKES = true;
+    const REVIEW_NEEDS_CITATION = true;
+    const PUBLISH_NEEDS_CLEAN_TEXT = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::InvNoStaleHashPublished,
+        State::InvNoUncitedPublished,
+        State::InvNoLivingLeakPublished,
+    ];
+    step_properties = [State::InvMonotonicRevocation];
+    properties = [State::can_always_publish];
+}
+
+// Each model below drops one rule and must fail.
+
+model edit_keeps_review {
+    ..lifecycle;
+    const EDIT_REVOKES = false;
+    step_properties = [];
+    properties = [];
+    expect = invariant(State::InvNoStaleHashPublished);
+}
+
+model edit_skips_revocation {
+    ..lifecycle;
+    const EDIT_REVOKES = false;
+    invariants = [];
+    properties = [];
+    expect = step_property(State::InvMonotonicRevocation);
+}
+
+model living_flag_ignored {
+    ..lifecycle;
+    const FLAG_REVOKES = false;
+    properties = [];
+    expect = invariant(State::InvNoLivingLeakPublished);
+}
+
+model dirty_text_allowed {
+    ..lifecycle;
+    const PUBLISH_NEEDS_CLEAN_TEXT = false;
+    properties = [];
+    expect = invariant(State::InvNoLivingLeakPublished);
+}
+
+model citation_optional {
+    ..lifecycle;
+    const REVIEW_NEEDS_CITATION = false;
+    properties = [];
+    expect = invariant(State::InvNoUncitedPublished);
+}

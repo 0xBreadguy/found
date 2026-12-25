@@ -1,0 +1,35 @@
+# Cloudflare Pages project for the Found viewer + family intake functions.
+#
+#   bun run --filter @found/web build
+#   wrangler pages deploy            (run from apps/web)
+#
+# With nothing below enabled the site is a fully static public/demo viewer:
+# no passcode gate and no intake.
+
+name = "found-archive"
+pages_build_output_dir = "build"
+compatibility_date = "2026-12-01"
+
+# --- Family passcode gate ---------------------------------------------------
+# Secrets are never written here. Set them per environment:
+#
+#   wrangler pages secret put FAMILY_PASSCODE    # shared passcode; also the ?invite= token
+#   wrangler pages secret put SESSION_SECRET     # openssl rand -base64 32 (rotate to sign everyone out)
+#   wrangler pages secret put OWNER_PULL_TOKEN   # openssl rand -base64 32 (for `found intake pull`)
+#
+# Declare the mode of the bundle you deploy. With "family-passcode" the site
+# refuses to serve anything (503) until FAMILY_PASSCODE is set, so a bundle that
+# names living, consenting relatives can never go out ungated by accident.
+#
+# [vars]
+# ARCHIVE_MODE = "family-passcode"
+
+# --- Quarantined family intake ----------------------------------------------
+# Private bucket for relatives' uploads, disputes and suggestions. Nothing in
+# it is ever served to visitors; the owner collects it with `found intake pull`.
+#
+#   wrangler r2 bucket create found-family-intake
+#
+# [[r2_buckets]]
+# binding = "INTAKE_BUCKET"
+# bucket_name = "found-family-intake"

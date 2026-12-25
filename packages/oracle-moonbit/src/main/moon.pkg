@@ -1,0 +1,7 @@
+import {
+  "found/oracle",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/env",
+}
+
+pkgtype(kind: "executable")

@@ -1,0 +1,95 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "found/oracle"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const MIN_PARENT_AGE : Int32 = 12
+
+pub fn audit_chronology(Array[PersonDates], Array[ParentEdge]) -> Array[Finding]
+
+pub fn evaluate(Array[String]) -> Array[String] raise ProtocolError
+
+pub fn is_living(LivingInput) -> Bool
+
+pub fn judge_living(LivingInput) -> LivingVerdict
+
+// Errors
+#derive(@debug.Debug)
+pub(all) suberror ProtocolError {
+  ProtocolError(String)
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Finding {
+  BirthAfterDeath(String)
+  ParentTooYoung(parent~ : String, child~ : String)
+  ParentDeadBeforeBirth(parent~ : String, child~ : String)
+  ParentCycle(String)
+}
+pub fn Finding::to_wire(Self) -> String
+
+#derive(@debug.Debug)
+pub(all) struct LivingInput {
+  id : String
+  status : LivingStatus
+  consented_for_family : Bool
+  has_death_proof : Bool
+  birth_earliest_year : Int32?
+  birth_latest_year : Int32?
+  latest_child_birth_year : Int32?
+  reference_year : Int32
+  max_age : Int32
+  mode : Mode
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LivingStatus {
+  Living
+  Deceased
+  Presumed
+  Unknown
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LivingVerdict {
+  is_living : Bool
+  publishable : Bool
+  redacted_placeholder : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Mode {
+  PublicStrict
+  FamilyPasscode
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ParentEdge {
+  parent : String
+  child : String
+}
+
+#derive(@debug.Debug)
+pub(all) struct PersonDates {
+  id : String
+  sex : Sex
+  birth_earliest : Int32?
+  birth_latest : Int32?
+  death_earliest : Int32?
+  death_latest : Int32?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Sex {
+  Male
+  Female
+  Unspecified
+}
+
+// Type aliases
+
+// Traits

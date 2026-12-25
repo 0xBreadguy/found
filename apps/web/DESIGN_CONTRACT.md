@@ -1,0 +1,145 @@
+# Found Web Engine & Store Design Contract
+
+This document is the complete API contract for `apps/web/`. Everything under `src/lib/engine/` and `src/lib/stores/archive.svelte.ts` is headless, privacy-safe, 100% offline-capable (strict `CSP: connect-src 'self'`), and ready for visual design & UX implementations in `src/routes/**` and `src/lib/components/**`.
+
+---
+
+## 1. Reactive Store (`$lib/stores/archive.svelte`)
+
+Import the singleton `archiveStore` (or construct an isolated instance with `createArchiveStore()`). Call `archiveStore.initialize()` once inside `+layout.svelte`'s `onMount`.
+
+### Boot Priority Order
+1. `?data=<same-origin-relative-path>` (strictly validated: must start with `/` or `./`; external URLs rejected)
+2. `/local-preview/published-bundle.json` (gitignored private local family preview → `sourceKind = 'family'`)
+3. `/demo/published-bundle.json` (bundled static fictional demo → `sourceKind = 'demo'`)
+4. In-memory `createDemoBundle()` fallback (`@found/core`) so the app never boots empty.
+
+### Reactive State (`$state`)
+| Property | Type | Description |
+|---|---|---|
+| `bundle` | `PublishedBundle \| null` | Validated public/family archive bundle |
+| `sourceKind` | `'family' \| 'demo' \| 'local-file'` | Active data provenance |
+| `sourceLabel` | `string` | Human-readable label/filename of loaded source |
+| `loading` | `boolean` | True during fetch or Web Worker parse |
+| `error` | `string \| null` | Last user-facing load/parse error |
+| `warnings` | `string[]` | Non-fatal import/redaction notices |
+| `activeView` | `'overview' \| 'tree' \| 'map' \| 'timeline' \| 'stories' \| 'mysteries' \| 'evidence' \| 'ledger'` | Active top-level research lens |
+| `perspectiveRootId` | `string` | Focal person ID for all tree layouts & kinship paths |
+| `treeMode` | `'pedigree' \| 'hourglass' \| 'descendant' \| 'fan' \| 'path'` | Active tree perspective |
+| `treeOrientation` | `'horizontal' \| 'vertical'` | Rectangular tree axis |
+| `pathTargetPersonId` | `string \| null` | Target person when `treeMode === 'path'` |
+| `selectedPersonId` | `string \| null` | Active person dossier selection |
+| `selectedPlaceId` | `string \| null` | Active map place selection |
+| `selectedMysteryId` | `string \| null` | Active mystery selection |
+| `selectedStoryId` | `string \| null` | Active story selection |
+| `searchQuery` | `string` | Global archive search query |
+| `yearRange` | `[number, number] \| null` | Inclusive timeline/map/ledger year filter |
+| `branchFilter` | `string \| null` | Family branch filter |
+| `epistemicFilter` | `EpistemicGrade \| null` | Epistemic grade filter |
+| `statusFilter` | `ResearchStatus \| null` | Research status filter |
+| `ledgerSortBy` | `LedgerSortField` | Active Research Ledger sort column |
+| `ledgerSortDir` | `'asc' \| 'desc'` | Active Research Ledger sort direction |
+| `theme` | `'light' \| 'dark'` | Global theme (maps to `'paper'` / `'obsidian'` on map) |
+| `mapProjection` | `'globe' \| 'mercator'` | MapLibre v5 projection |
+| `intakeStatus` | `IntakeStatus` | `{ intakeEnabled, authRequired, authenticated, mode, maxUploadBytes? }` |
+| `modalState` | `null \| 'drop-file' \| 'submit-document' \| 'dispute' \| 'suggest-node' \| 'passcode'` | Active modal overlay |
+| `opfsAvailable` | `boolean` | Whether browser supports OPFS local persistence |
+| `hasOpfsSaved` | `boolean` | Whether a previously dropped archive exists in OPFS |
+
+### Derived Selectors (`$derived`)
+- `overview`: `OverviewMetrics | null`
+- `significanceHierarchy`: `SignificanceHierarchyView | null` (`all`, `byTier: { tier1, tier2, tier3, tier4 }`, `byPersonId` — Tier 1 Marquee Historical Figures → Tier 2 Pivotal Turning Points → Tier 3 Documented Anchors → Tier 4 Open Frontiers, each carrying `confidence: NodeConfidenceStrength` with `score` 0–100, `bars` 1–5, `epistemic`, `sourceCount`, `mediaCount`)
+- `timeline`: `{ centuries: TimelineCenturyBucket[]; undated: TimelineItem[]; totalCount: number }`
+- `corridors`: `RankedCorridor[]`
+- `storiesView`: `StoriesViewModel | null` (`allStories`, `byTag`, `notablePeople`, `contradictions`, `namesakeChains`)
+- `mysteriesView`: `MysteriesViewModel | null` (`all`, `highPriority`, `byBranch`, `byRegion`, `byEra`)
+- `evidenceView`: `EvidenceViewModel | null` (`sources`, `media`, `mediaCountsByCategory`, `sourceCountsByTier`)
+- `ledgerRows`: `LedgerRow[]`
+- `treeLayout`: `TreeLayoutResult | null`
+- `relationshipPath`: `RelationshipPathResult | null` (from `perspectiveRootId` → `selectedPersonId`)
+- `selectedPersonProfile`: `PersonProfile | null`
+- `selectedPlace`: `Place | null`
+- `searchResults`: `ArchiveSearchResults`
+- `availableBranches`: `string[]`
+- `yearExtent`: `[number, number] | null`
+- `mapTheme`: `'paper' | 'obsidian'`
+
+### Store Actions
+- `initialize()`, `loadDefaultBundle()`, `loadLocalFile(file, { persistToOpfs? })`
+- `restoreFromOpfs()`, `clearSavedOpfs()`, `refreshIntakeStatus()`
+- `setView(view)`, `selectPerson(id)`, `setPerspectiveRoot(id)`, `setTreeMode(mode)`, `setTreeOrientation(orientation)`, `setPathTarget(id)`
+- `selectPlace(id)`, `selectMystery(id)`, `selectStory(id)`
+- `setSearchQuery(q)`, `setYearRange(range)`, `setBranchFilter(branch)`, `setEpistemicFilter(grade)`, `setStatusFilter(status)`, `clearFilters()`
+- `setLedgerSort(field, dir?)`
+- `setTheme(theme)`, `toggleTheme()`, `setMapProjection(projection)`
+- `openModal(modal)`, `closeModal()`
+- `registerMapHandle(handle)` — **always call when mounting/unmounting MapLibre** so `window.__ATLAS_DEBUG__` exposes live map state.
+
+### URL Sync
+Cleanly reads and syncs `?view=...&person=...&root=...&mode=...` plus `/p/<id>` shareable person links via `history.replaceState`.
+
+---
+
+## 2. Headless Engines (`$lib/engine`)
+
+### `tree-layout.ts`
+- `computeTreeLayout(bundle, options: TreeLayoutOptions): TreeLayoutResult`
+  - Separates canonical `personId` from display occurrences (`occurrenceId`, `isRepeatOccurrence`, `primaryOccurrenceId`) to handle pedigree collapse without infinite loops or overlaps.
+  - 5 perspectives: `'pedigree'`, `'descendant'`, `'hourglass'`, `'fan'`, `'path'`.
+  - In `'fan'` mode, every node carries `node.fan = { innerRadius, outerRadius, startAngle, endAngle, midAngle, slotIndex, slotCount }` plus Cartesian label coordinates `(x, y)`.
+- `findRelationshipPath(bundle, fromId, toId): RelationshipPathResult`
+  - Returns shortest BFS path across parent/child/spouse edges plus English kinship label (`"Maternal Great-Grandfather"`, `"3rd Cousin"`, `"1st Cousin once removed"`, `"Spouse of Maternal Aunt"`, etc.).
+- `getSemanticZoomTier(scale: number): 'detail' | 'compact' | 'galaxy'`
+- `computeSafeCanvasTiling(bounds, scale, dpr, tileSizePx?)` — keeps mobile/iOS Safari canvases strictly below the 16.7 MP hardware limit (`MAX_SAFE_CANVAS_PIXELS = 16_000_000`).
+
+### `map-engine.ts` + `$lib/components/AtlasMapCanvas.svelte`
+- `createAtlasMap(container, options): AtlasMapHandle`
+  - **100% offline**: renders `/maps/world-land.geojson` + procedural graticules with ZERO third-party tile, glyph, or sprite requests (`CSP: connect-src 'self'` compliant).
+  - MapLibre GL JS v5 Globe projection by default (`setProjection('globe' | 'mercator')`).
+  - Built-in `'paper'` (warm alabaster/ink) and `'obsidian'` (deep graphite-black) styles.
+  - Layers: calibrated geodesic uncertainty halos (`place.uncertaintyRadiusKm` + `precision`), great-circle directional `line-gradient` migration arcs, and native clustered place markers.
+  - Methods: `setData(bundle, filters)`, `flyToPlace(place)`, `fitToCorridors()`, `resetView()`, `setTheme(theme)`, `setProjection(proj)`, `loadLocalPmtiles(file: File)`, `getRenderedDebugState()`, `destroy()`.
+  - Ready-to-use wrapper component: `$lib/components/AtlasMapCanvas.svelte`.
+
+### `worker-loader.ts` & `parse.worker.ts`
+- `loadBundleFromFile(file: File)` — parses `.json` (`published-bundle` or `private-archive`), `.ged`, and `.gdz` (unzipped via `fflate`) inside an isolated Web Worker with zero network requests. Automatically projects any private archive or GEDCOM strictly via `projectToPublicBundle(..., { mode: 'public-strict' })`, extracts `.gdz` media into managed `blob:` object URLs, and revokes old object URLs automatically.
+- OPFS helpers: `isOpfsSupported()`, `saveToOpfs(bundle, label)`, `loadFromOpfs()`, `clearOpfs()` (gracefully degrades in private browsing).
+
+### `intake-client.ts`
+- `fetchIntakeStatus()`, `unlockFamilyAccess(passcode)`, `logoutFamilyAccess()`
+- `submitDocument(formData | DocumentSubmissionPayload)`
+- `submitDispute(payload)`
+- `submitNodeSuggestion(payload)`
+- `exportSubmissionPackage(kind, payload)` — offline/static fallback that downloads a self-contained JSON receipt (`found-submission-<kind>-<timestamp>.json`) when `intakeEnabled === false`.
+
+### `dataset-views.ts`
+Pure selector functions usable directly or via `archiveStore`:
+- `computeOverviewMetrics(bundle)`
+- `computeTimelineBuckets(bundle, filter?)`
+- `computeRankedCorridors(bundle, filter?)`
+- `computeStoriesView(bundle)`
+- `computeMysteriesView(bundle, filter?)`
+- `computeEvidenceView(bundle, filter?)`
+- `computeLedgerRows(bundle, options?)`
+- `getPersonProfile(bundle, personId)`
+- `searchArchive(bundle, query)`
+
+---
+
+## 3. Verification Hook (`window.__ATLAS_DEBUG__`)
+
+Automatically registered on `window.__ATLAS_DEBUG__` by `archiveStore.initialize()`:
+
+```ts
+window.__ATLAS_DEBUG__.getSnapshot();
+// Returns:
+// {
+//   view, sourceKind, sourceLabel, archiveId, archiveTitle, schemaVersion,
+//   bundleStats, visibleNodeCount, repeatOccurrenceCount,
+//   perspectiveRootId, treeMode, selectedPersonId, selectedPlaceId, selectedMysteryId,
+//   activeFilters: { searchQuery, yearRange, branchFilter, epistemicFilter },
+//   map: { ready, theme, projection, center, zoom, visiblePlaceCount, visibleCorridorCount, visibleHaloCount, pmtilesLoaded, pmtilesName } | null
+// }
+```
+
+Keep `archiveStore.registerMapHandle(handle)` wired in your Map view so Playwright verification checks can assert rendered map features and camera state cleanly.

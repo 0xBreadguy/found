@@ -1,0 +1,1028 @@
+import maplibregl, {
+	type GeoJSONSource,
+	type Map as MapLibreMap,
+	type StyleSpecification,
+	type LayerSpecification
+} from 'maplibre-gl';
+import { FileSource, PMTiles, Protocol } from 'pmtiles';
+import type {
+	EpistemicGrade,
+	MigrationCorridor,
+	Place,
+	PublishedBundle
+} from '@found/core/schema';
+
+export type AtlasMapTheme = 'paper' | 'obsidian';
+export type AtlasMapProjection = 'globe' | 'mercator';
+
+export interface AtlasMapFilters {
+	yearRange?: [number, number] | null;
+	branch?: string | null;
+	epistemic?: EpistemicGrade | null;
+	selectedPersonId?: string | null;
+	selectedPlaceId?: string | null;
+}
+
+export interface AtlasMapOptions {
+	theme?: AtlasMapTheme;
+	projection?: AtlasMapProjection;
+	worldGeoJsonUrl?: string;
+	/** Optional self-hosted .pmtiles URL (same-origin) */
+	pmtilesUrl?: string;
+	initialCenter?: [number, number];
+	initialZoom?: number;
+	onPlaceSelect?: (placeId: string | null) => void;
+	onPlaceHover?: (placeId: string | null) => void;
+	onCorridorSelect?: (corridorId: string | null) => void;
+	onReady?: () => void;
+}
+
+export interface AtlasMapDebugState {
+	ready: boolean;
+	theme: AtlasMapTheme;
+	projection: AtlasMapProjection;
+	center: [number, number];
+	zoom: number;
+	visiblePlaceCount: number;
+	visibleCorridorCount: number;
+	visibleHaloCount: number;
+	pmtilesLoaded: boolean;
+	pmtilesName: string | null;
+}
+
+export interface AtlasMapHandle {
+	readonly map: MapLibreMap;
+	setData(bundle: PublishedBundle, filters?: AtlasMapFilters): void;
+	flyToPlace(place: Place, options?: { zoom?: number; duration?: number }): void;
+	fitToCorridors(padding?: number): void;
+	resetView(): void;
+	setTheme(theme: AtlasMapTheme): void;
+	setProjection(projection: AtlasMapProjection): void;
+	loadLocalPmtiles(file: File): Promise<{ name: string; bounds?: [number, number, number, number] }>;
+	getRenderedDebugState(): AtlasMapDebugState;
+	destroy(): void;
+}
+
+// --- Singleton PMTiles protocol registration ---
+let sharedPmtilesProtocol: Protocol | null = null;
+let pmtilesProtocolRegistered = false;
+
+function ensurePmtilesProtocol(): Protocol {
+	if (!sharedPmtilesProtocol) {
+		sharedPmtilesProtocol = new Protocol();
+	}
+	if (!pmtilesProtocolRegistered) {
+		maplibregl.addProtocol('pmtiles', sharedPmtilesProtocol.tile);
+		pmtilesProtocolRegistered = true;
+	}
+	return sharedPmtilesProtocol;
+}
+
+// --- Theme Palettes (Editorial Paper & Deep Obsidian) ---
+
+interface MapPalette {
+	ocean: string;
+	landFill: string;
+	landBorder: string;
+	graticule: string;
+	haloFill: string;
+	haloStroke: string;
+	haloExactStroke: string;
+	arcCasing: string;
+	arcStart: string;
+	arcMid: string;
+	arcEnd: string;
+	clusterOuter: string;
+	clusterInner: string;
+	pointFill: string;
+	pointStroke: string;
+	pointHighlight: string;
+	pmtilesLine: string;
+	pmtilesWater: string;
+}
+
+const PALETTES: Record<AtlasMapTheme, MapPalette> = {
+	paper: {
+		ocean: '#f4f1ea',
+		landFill: '#eae5da',
+		landBorder: '#b7afa1',
+		graticule: 'rgba(120, 113, 102, 0.16)',
+		haloFill: 'rgba(180, 83, 9, 0.10)',
+		haloStroke: 'rgba(180, 83, 9, 0.45)',
+		haloExactStroke: 'rgba(24, 24, 27, 0.55)',
+		arcCasing: 'rgba(244, 241, 234, 0.72)',
+		arcStart: '#1d4ed8',
+		arcMid: '#7c3aed',
+		arcEnd: '#c2410c',
+		clusterOuter: 'rgba(24, 24, 27, 0.14)',
+		clusterInner: '#18181b',
+		pointFill: '#18181b',
+		pointStroke: '#f4f1ea',
+		pointHighlight: '#c2410c',
+		pmtilesLine: 'rgba(63, 63, 70, 0.28)',
+		pmtilesWater: 'rgba(186, 200, 212, 0.35)'
+	},
+	obsidian: {
+		ocean: '#0d0f12',
+		landFill: '#181c22',
+		landBorder: '#313844',
+		graticule: 'rgba(148, 163, 184, 0.12)',
+		haloFill: 'rgba(245, 158, 11, 0.12)',
+		haloStroke: 'rgba(245, 158, 11, 0.45)',
+		haloExactStroke: 'rgba(226, 232, 240, 0.55)',
+		arcCasing: 'rgba(13, 15, 18, 0.78)',
+		arcStart: '#60a5fa',
+		arcMid: '#a78bfa',
+		arcEnd: '#f59e0b',
+		clusterOuter: 'rgba(226, 232, 240, 0.16)',
+		clusterInner: '#e2e8f0',
+		pointFill: '#f1f5f9',
+		pointStroke: '#0d0f12',
+		pointHighlight: '#f59e0b',
+		pmtilesLine: 'rgba(148, 163, 184, 0.25)',
+		pmtilesWater: 'rgba(30, 41, 59, 0.45)'
+	}
+};
+
+// --- Procedural Graticules (100% offline, zero external tiles) ---
+
+function createGraticulesGeoJson(): GeoJSON.FeatureCollection<GeoJSON.LineString> {
+	const features: GeoJSON.Feature<GeoJSON.LineString>[] = [];
+
+	// Meridians every 20 deg
+	for (let lng = -180; lng <= 180; lng += 20) {
+		const coords: [number, number][] = [];
+		for (let lat = -80; lat <= 80; lat += 4) {
+			coords.push([lng, lat]);
+		}
+		features.push({
+			type: 'Feature',
+			properties: { kind: 'meridian', value: lng },
+			geometry: { type: 'LineString', coordinates: coords }
+		});
+	}
+
+	// Parallels every 20 deg
+	for (let lat = -60; lat <= 80; lat += 20) {
+		const coords: [number, number][] = [];
+		for (let lng = -180; lng <= 180; lng += 6) {
+			coords.push([lng, lat]);
+		}
+		features.push({
+			type: 'Feature',
+			properties: { kind: 'parallel', value: lat },
+			geometry: { type: 'LineString', coordinates: coords }
+		});
+	}
+
+	return { type: 'FeatureCollection', features };
+}
+
+// --- Spherical Geodesic Helpers ---
+
+const DEG_TO_RAD = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
+const EARTH_RADIUS_KM = 6371;
+
+function createGeodesicCircleRing(
+	lng: number,
+	lat: number,
+	radiusKm: number,
+	steps = 40
+): [number, number][] {
+	const clampedRadius = Math.max(2, Math.min(radiusKm, 2500));
+	const angularDist = clampedRadius / EARTH_RADIUS_KM;
+	const lat1 = lat * DEG_TO_RAD;
+	const lng1 = lng * DEG_TO_RAD;
+	const ring: [number, number][] = [];
+
+	for (let i = 0; i <= steps; i++) {
+		const bearing = (i / steps) * Math.PI * 2;
+		const sinLat2 =
+			Math.sin(lat1) * Math.cos(angularDist) +
+			Math.cos(lat1) * Math.sin(angularDist) * Math.cos(bearing);
+		const lat2 = Math.asin(Math.max(-1, Math.min(1, sinLat2)));
+		const y = Math.sin(bearing) * Math.sin(angularDist) * Math.cos(lat1);
+		const x = Math.cos(angularDist) - Math.sin(lat1) * Math.sin(lat2);
+		let lng2 = (lng1 + Math.atan2(y, x)) * RAD_TO_DEG;
+		if (lng2 > 180) lng2 -= 360;
+		if (lng2 < -180) lng2 += 360;
+		ring.push([Number(lng2.toFixed(4)), Number((lat2 * RAD_TO_DEG).toFixed(4))]);
+	}
+
+	return ring;
+}
+
+function interpolateGreatCircle(
+	fromCoords: [number, number],
+	toCoords: [number, number],
+	segments = 48
+): [number, number][][] {
+	const [lng1Deg, lat1Deg] = fromCoords;
+	const [lng2Deg, lat2Deg] = toCoords;
+
+	const lat1 = lat1Deg * DEG_TO_RAD;
+	const lng1 = lng1Deg * DEG_TO_RAD;
+	const lat2 = lat2Deg * DEG_TO_RAD;
+	const lng2 = lng2Deg * DEG_TO_RAD;
+
+	const v1: [number, number, number] = [
+		Math.cos(lat1) * Math.cos(lng1),
+		Math.cos(lat1) * Math.sin(lng1),
+		Math.sin(lat1)
+	];
+	const v2: [number, number, number] = [
+		Math.cos(lat2) * Math.cos(lng2),
+		Math.cos(lat2) * Math.sin(lng2),
+		Math.sin(lat2)
+	];
+
+	const dot = Math.max(-1, Math.min(1, v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]));
+	const omega = Math.acos(dot);
+
+	const rawPoints: [number, number][] = [];
+	for (let i = 0; i <= segments; i++) {
+		const t = i / segments;
+		let x: number;
+		let y: number;
+		let z: number;
+
+		if (omega < 1e-5) {
+			x = v1[0] + (v2[0] - v1[0]) * t;
+			y = v1[1] + (v2[1] - v1[1]) * t;
+			z = v1[2] + (v2[2] - v1[2]) * t;
+		} else {
+			const sinOmega = Math.sin(omega);
+			const a = Math.sin((1 - t) * omega) / sinOmega;
+			const b = Math.sin(t * omega) / sinOmega;
+			x = a * v1[0] + b * v2[0];
+			y = a * v1[1] + b * v2[1];
+			z = a * v1[2] + b * v2[2];
+		}
+
+		const lat = Math.atan2(z, Math.sqrt(x * x + y * y)) * RAD_TO_DEG;
+		const lng = Math.atan2(y, x) * RAD_TO_DEG;
+		rawPoints.push([Number(lng.toFixed(4)), Number(lat.toFixed(4))]);
+	}
+
+	// Split cleanly across antimeridian jumps to avoid wrapping bands
+	const lines: [number, number][][] = [];
+	let current: [number, number][] = [];
+	for (const pt of rawPoints) {
+		const prev = current[current.length - 1];
+		if (prev && Math.abs(pt[0] - prev[0]) > 180) {
+			if (current.length >= 2) lines.push(current);
+			current = [pt];
+		} else {
+			current.push(pt);
+		}
+	}
+	if (current.length >= 2) lines.push(current);
+	return lines;
+}
+
+const EMPTY_FC: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
+
+function buildOfflineStyle(
+	theme: AtlasMapTheme,
+	projection: AtlasMapProjection,
+	worldGeoJsonUrl: string
+): StyleSpecification {
+	const p = PALETTES[theme];
+	const layers: LayerSpecification[] = [
+		{
+			id: 'found-ocean',
+			type: 'background',
+			paint: {
+				'background-color': p.ocean
+			}
+		},
+		{
+			id: 'found-graticules',
+			type: 'line',
+			source: 'found-graticules',
+			paint: {
+				'line-color': p.graticule,
+				'line-width': 0.75
+			}
+		},
+		{
+			id: 'found-land-fill',
+			type: 'fill',
+			source: 'found-world',
+			paint: {
+				'fill-color': p.landFill
+			}
+		},
+		{
+			id: 'found-land-border',
+			type: 'line',
+			source: 'found-world',
+			paint: {
+				'line-color': p.landBorder,
+				'line-width': ['interpolate', ['linear'], ['zoom'], 1, 0.55, 5, 1.15]
+			}
+		},
+		// Uncertainty halos (calibrated radius polygons)
+		{
+			id: 'found-halos-fill',
+			type: 'fill',
+			source: 'found-halos',
+			paint: {
+				'fill-color': p.haloFill,
+				'fill-opacity': [
+					'case',
+					['==', ['get', 'isSelected'], true],
+					0.9,
+					['match', ['get', 'precision'], 'exact', 0.25, 'city', 0.35, 'county', 0.5, 'region', 0.65, 0.75]
+				]
+			}
+		},
+		{
+			id: 'found-halos-stroke',
+			type: 'line',
+			source: 'found-halos',
+			paint: {
+				'line-color': [
+					'case',
+					['==', ['get', 'isSelected'], true],
+					p.pointHighlight,
+					['match', ['get', 'precision'], ['exact', 'city'], p.haloExactStroke, p.haloStroke]
+				],
+				'line-width': ['case', ['==', ['get', 'isSelected'], true], 1.8, 1.0],
+				'line-dasharray': [2, 2]
+			}
+		},
+		// Great-circle migration arcs (casing + directional gradient)
+		{
+			id: 'found-corridors-casing',
+			type: 'line',
+			source: 'found-corridors',
+			layout: {
+				'line-cap': 'round',
+				'line-join': 'round'
+			},
+			paint: {
+				'line-color': p.arcCasing,
+				'line-width': [
+					'interpolate',
+					['linear'],
+					['get', 'count'],
+					1,
+					3.2,
+					5,
+					5.5,
+					15,
+					8.0
+				],
+				'line-opacity': ['case', ['==', ['get', 'isHighlighted'], true], 0.9, 0.55]
+			}
+		},
+		{
+			id: 'found-corridors-line',
+			type: 'line',
+			source: 'found-corridors',
+			layout: {
+				'line-cap': 'round',
+				'line-join': 'round'
+			},
+			paint: {
+				'line-width': [
+					'interpolate',
+					['linear'],
+					['get', 'count'],
+					1,
+					1.6,
+					5,
+					3.2,
+					15,
+					5.0
+				],
+				'line-opacity': ['case', ['==', ['get', 'isHighlighted'], true], 0.95, 0.78],
+				'line-gradient': [
+					'interpolate',
+					['linear'],
+					['line-progress'],
+					0,
+					p.arcStart,
+					0.5,
+					p.arcMid,
+					1,
+					p.arcEnd
+				]
+			}
+		},
+		// Clustered place markers
+		{
+			id: 'found-places-cluster-halo',
+			type: 'circle',
+			source: 'found-places',
+			filter: ['has', 'point_count'],
+			paint: {
+				'circle-color': p.clusterOuter,
+				'circle-radius': ['step', ['get', 'point_count'], 18, 5, 22, 15, 27]
+			}
+		},
+		{
+			id: 'found-places-cluster',
+			type: 'circle',
+			source: 'found-places',
+			filter: ['has', 'point_count'],
+			paint: {
+				'circle-color': p.clusterInner,
+				'circle-radius': ['step', ['get', 'point_count'], 10, 5, 13, 15, 16],
+				'circle-stroke-color': p.pointStroke,
+				'circle-stroke-width': 1.6
+			}
+		},
+		// Individual place points
+		{
+			id: 'found-places-point',
+			type: 'circle',
+			source: 'found-places',
+			filter: ['!', ['has', 'point_count']],
+			paint: {
+				'circle-color': [
+					'case',
+					['==', ['get', 'isSelected'], true],
+					p.pointHighlight,
+					['==', ['get', 'isPersonMatch'], true],
+					p.pointHighlight,
+					p.pointFill
+				],
+				'circle-radius': [
+					'case',
+					['==', ['get', 'isSelected'], true],
+					7.5,
+					['==', ['get', 'isPersonMatch'], true],
+					6.2,
+					['interpolate', ['linear'], ['get', 'personCount'], 1, 4.2, 10, 7.2]
+				],
+				'circle-stroke-color': p.pointStroke,
+				'circle-stroke-width': 1.6
+			}
+		}
+	];
+
+	return {
+		version: 8,
+		projection: { type: projection },
+		sources: {
+			'found-world': {
+				type: 'geojson',
+				data: worldGeoJsonUrl
+			},
+			'found-graticules': {
+				type: 'geojson',
+				data: createGraticulesGeoJson()
+			},
+			'found-halos': {
+				type: 'geojson',
+				data: EMPTY_FC
+			},
+			'found-corridors': {
+				type: 'geojson',
+				data: EMPTY_FC,
+				lineMetrics: true
+			},
+			'found-places': {
+				type: 'geojson',
+				data: EMPTY_FC,
+				cluster: true,
+				clusterMaxZoom: 6,
+				clusterRadius: 36
+			}
+		},
+		layers
+	};
+}
+
+function buildFilteredMapGeoJson(
+	bundle: PublishedBundle,
+	filters: AtlasMapFilters = {}
+): {
+	placesFc: GeoJSON.FeatureCollection<GeoJSON.Point>;
+	halosFc: GeoJSON.FeatureCollection<GeoJSON.Polygon>;
+	corridorsFc: GeoJSON.FeatureCollection<GeoJSON.LineString>;
+	corridorCoords: [number, number][];
+} {
+	const yearRange = filters.yearRange ?? null;
+	const branchFilter = filters.branch?.trim().toLowerCase() || null;
+	const epistemicFilter = filters.epistemic ?? null;
+	const selectedPersonId = filters.selectedPersonId ?? null;
+	const selectedPlaceId = filters.selectedPlaceId ?? null;
+
+	// Filter matching people first
+	const matchingPeopleIds = new Set<string>();
+	for (const person of bundle.people) {
+		if (branchFilter && (person.branch ?? '').toLowerCase() !== branchFilter) continue;
+		if (epistemicFilter && person.epistemic !== epistemicFilter) continue;
+
+		if (yearRange) {
+			const [minY, maxY] = yearRange;
+			const bY = person.birth?.sortYear ?? person.birth?.earliestYear;
+			const dY = person.death?.sortYear ?? person.death?.latestYear;
+			if (bY !== undefined && dY !== undefined) {
+				if (dY < minY || bY > maxY) continue;
+			} else if (bY !== undefined) {
+				if (bY < minY - 90 || bY > maxY) continue;
+			} else if (dY !== undefined) {
+				if (dY < minY || dY > maxY + 90) continue;
+			}
+		}
+
+		matchingPeopleIds.add(person.id);
+	}
+
+	// Count people per place + track selected person's places
+	const placePersonCounts = new Map<string, Set<string>>();
+	const selectedPersonPlaces = new Set<string>();
+
+	const recordPlace = (placeId: string | undefined, personId: string) => {
+		if (!placeId) return;
+		if (!matchingPeopleIds.has(personId)) return;
+		let set = placePersonCounts.get(placeId);
+		if (!set) {
+			set = new Set<string>();
+			placePersonCounts.set(placeId, set);
+		}
+		set.add(personId);
+		if (personId === selectedPersonId) {
+			selectedPersonPlaces.add(placeId);
+		}
+	};
+
+	for (const person of bundle.people) {
+		recordPlace(person.birthPlaceId, person.id);
+		recordPlace(person.deathPlaceId, person.id);
+		recordPlace(person.burialPlaceId, person.id);
+	}
+
+	for (const ev of bundle.events) {
+		if (!ev.placeId) continue;
+		if (yearRange && ev.date?.sortYear !== undefined) {
+			if (ev.date.sortYear < yearRange[0] || ev.date.sortYear > yearRange[1]) continue;
+		}
+		for (const pid of ev.personIds) {
+			recordPlace(ev.placeId, pid);
+		}
+	}
+
+	const hasActiveFilters = Boolean(yearRange || branchFilter || epistemicFilter);
+
+	const placeFeatures: GeoJSON.Feature<GeoJSON.Point>[] = [];
+	const haloFeatures: GeoJSON.Feature<GeoJSON.Polygon>[] = [];
+
+	for (const place of bundle.places) {
+		if (typeof place.lat !== 'number' || typeof place.lng !== 'number') continue;
+		const personSet = placePersonCounts.get(place.id);
+		const personCount = personSet?.size ?? 0;
+
+		if (hasActiveFilters && personCount === 0 && place.id !== selectedPlaceId) continue;
+
+		const isSelected = place.id === selectedPlaceId;
+		const isPersonMatch = selectedPersonPlaces.has(place.id);
+
+		placeFeatures.push({
+			type: 'Feature',
+			properties: {
+				placeId: place.id,
+				canonicalName: place.canonicalName,
+				country: place.country,
+				precision: place.precision,
+				uncertaintyRadiusKm: place.uncertaintyRadiusKm,
+				personCount: Math.max(1, personCount),
+				isSelected,
+				isPersonMatch
+			},
+			geometry: {
+				type: 'Point',
+				coordinates: [place.lng, place.lat]
+			}
+		});
+
+		// Render calibrated uncertainty halo (exact/city get tighter ring; county/region/country get full halo)
+		const visualRadiusKm =
+			place.precision === 'exact'
+				? Math.max(4, place.uncertaintyRadiusKm)
+				: place.precision === 'city'
+					? Math.max(12, place.uncertaintyRadiusKm)
+					: Math.max(25, place.uncertaintyRadiusKm);
+
+		haloFeatures.push({
+			type: 'Feature',
+			properties: {
+				placeId: place.id,
+				canonicalName: place.canonicalName,
+				precision: place.precision,
+				uncertaintyRadiusKm: place.uncertaintyRadiusKm,
+				isSelected
+			},
+			geometry: {
+				type: 'Polygon',
+				coordinates: [createGeodesicCircleRing(place.lng, place.lat, visualRadiusKm)]
+			}
+		});
+	}
+
+	const corridorFeatures: GeoJSON.Feature<GeoJSON.LineString>[] = [];
+	const corridorCoords: [number, number][] = [];
+
+	for (const corridor of bundle.corridors) {
+		const matchingInCorridor = corridor.personIds.filter((pid) => matchingPeopleIds.has(pid));
+		if (hasActiveFilters && matchingInCorridor.length === 0) continue;
+
+		if (yearRange) {
+			const [minY, maxY] = yearRange;
+			if (corridor.latestYear !== undefined && corridor.latestYear < minY) continue;
+			if (corridor.earliestYear !== undefined && corridor.earliestYear > maxY) continue;
+		}
+
+		const isHighlighted = Boolean(
+			(selectedPersonId && corridor.personIds.includes(selectedPersonId)) ||
+				(selectedPlaceId &&
+					(corridor.fromPlaceId === selectedPlaceId || corridor.toPlaceId === selectedPlaceId))
+		);
+
+		corridorCoords.push(corridor.fromCoords, corridor.toCoords);
+		const segments = interpolateGreatCircle(corridor.fromCoords, corridor.toCoords, 48);
+		segments.forEach((coords, segIdx) => {
+			corridorFeatures.push({
+				type: 'Feature',
+				properties: {
+					corridorId: corridor.id,
+					segmentIndex: segIdx,
+					fromLabel: corridor.fromLabel,
+					toLabel: corridor.toLabel,
+					count: hasActiveFilters ? matchingInCorridor.length : corridor.count,
+					earliestYear: corridor.earliestYear ?? null,
+					latestYear: corridor.latestYear ?? null,
+					isHighlighted
+				},
+				geometry: {
+					type: 'LineString',
+					coordinates: coords
+				}
+			});
+		});
+	}
+
+	return {
+		placesFc: { type: 'FeatureCollection', features: placeFeatures },
+		halosFc: { type: 'FeatureCollection', features: haloFeatures },
+		corridorsFc: { type: 'FeatureCollection', features: corridorFeatures },
+		corridorCoords
+	};
+}
+
+export function createAtlasMap(
+	container: HTMLElement,
+	options: AtlasMapOptions = {}
+): AtlasMapHandle {
+	const worldGeoJsonUrl = options.worldGeoJsonUrl ?? '/maps/world-land.geojson';
+	let currentTheme: AtlasMapTheme = options.theme ?? 'paper';
+	let currentProjection: AtlasMapProjection = options.projection ?? 'globe';
+	const defaultCenter: [number, number] = options.initialCenter ?? [-32, 39];
+	const defaultZoom = options.initialZoom ?? 1.85;
+
+	const protocol = ensurePmtilesProtocol();
+
+	let isReady = false;
+	let latestBundle: PublishedBundle | null = null;
+	let latestFilters: AtlasMapFilters = {};
+	let lastCounts = { places: 0, corridors: 0, halos: 0 };
+	let lastCorridorCoords: [number, number][] = [];
+	let activePmtilesArchive: PMTiles | null = null;
+	let activePmtilesUrl: string | null = options.pmtilesUrl ?? null;
+	let activePmtilesName: string | null = options.pmtilesUrl ? 'hosted-extract.pmtiles' : null;
+	let activePmtilesLayers: string[] = [];
+
+	const map = new maplibregl.Map({
+		container,
+		style: buildOfflineStyle(currentTheme, currentProjection, worldGeoJsonUrl),
+		center: defaultCenter,
+		zoom: defaultZoom,
+		attributionControl: false
+	});
+
+	const applyProjectionSafe = (proj: AtlasMapProjection) => {
+		try {
+			map.setProjection({ type: proj });
+		} catch {
+			// Style may still be initializing; projection is already set in StyleSpecification
+		}
+	};
+
+	const syncSources = () => {
+		if (!latestBundle) return;
+		const { placesFc, halosFc, corridorsFc, corridorCoords } = buildFilteredMapGeoJson(
+			latestBundle,
+			latestFilters
+		);
+
+		lastCounts = {
+			places: placesFc.features.length,
+			corridors: corridorsFc.features.length,
+			halos: halosFc.features.length
+		};
+		lastCorridorCoords = corridorCoords;
+
+		const placesSrc = map.getSource('found-places') as GeoJSONSource | undefined;
+		const halosSrc = map.getSource('found-halos') as GeoJSONSource | undefined;
+		const corridorsSrc = map.getSource('found-corridors') as GeoJSONSource | undefined;
+
+		placesSrc?.setData(placesFc);
+		halosSrc?.setData(halosFc);
+		corridorsSrc?.setData(corridorsFc);
+	};
+
+	const attachPmtilesLayers = async (pmtilesKeyUrl: string, archive?: PMTiles) => {
+		if (!map.isStyleLoaded()) return;
+
+		// Remove previous optional overlay layers/source
+		for (const layerId of activePmtilesLayers) {
+			if (map.getLayer(layerId)) map.removeLayer(layerId);
+		}
+		activePmtilesLayers = [];
+		if (map.getSource('found-pmtiles')) {
+			map.removeSource('found-pmtiles');
+		}
+
+		const palette = PALETTES[currentTheme];
+		let vectorLayerIds: string[] = [];
+		let isRaster = false;
+
+		if (archive) {
+			try {
+				const header = await archive.getHeader();
+				// TileType: 1 = MVT, 2 = PNG, 3 = JPEG, 4 = WEBP, 5 = AVIF
+				isRaster = header.tileType !== 1;
+				if (!isRaster) {
+					const meta = (await archive.getMetadata()) as {
+						vector_layers?: Array<{ id: string }>;
+					} | null;
+					if (Array.isArray(meta?.vector_layers)) {
+						vectorLayerIds = meta.vector_layers.map((v) => v.id);
+					}
+				}
+			} catch {
+				// Proceed with default vector layer detection
+			}
+		}
+
+		const beforeLayerId = map.getLayer('found-halos-fill') ? 'found-halos-fill' : undefined;
+
+		if (isRaster) {
+			map.addSource('found-pmtiles', {
+				type: 'raster',
+				url: `pmtiles://${pmtilesKeyUrl}`,
+				tileSize: 256
+			});
+			map.addLayer(
+				{
+					id: 'found-pmtiles-raster',
+					type: 'raster',
+					source: 'found-pmtiles',
+					paint: { 'raster-opacity': 0.88 }
+				},
+				beforeLayerId
+			);
+			activePmtilesLayers.push('found-pmtiles-raster');
+		} else {
+			map.addSource('found-pmtiles', {
+				type: 'vector',
+				url: `pmtiles://${pmtilesKeyUrl}`
+			});
+			const targets =
+				vectorLayerIds.length > 0
+					? vectorLayerIds.slice(0, 8)
+					: ['water', 'boundaries', 'roads', 'places'];
+
+			for (const sourceLayer of targets) {
+				const layerId = `found-pmtiles-${sourceLayer}`;
+				const isWater = sourceLayer.toLowerCase().includes('water');
+				map.addLayer(
+					isWater
+						? {
+								id: layerId,
+								type: 'fill',
+								source: 'found-pmtiles',
+								'source-layer': sourceLayer,
+								paint: { 'fill-color': palette.pmtilesWater }
+							}
+						: {
+								id: layerId,
+								type: 'line',
+								source: 'found-pmtiles',
+								'source-layer': sourceLayer,
+								paint: { 'line-color': palette.pmtilesLine, 'line-width': 0.9 }
+							},
+					beforeLayerId
+				);
+				activePmtilesLayers.push(layerId);
+			}
+		}
+	};
+
+	const bindInteractions = () => {
+		// Cluster click zooms into cluster
+		map.on('click', 'found-places-cluster', async (e) => {
+			const feature = e.features?.[0];
+			if (!feature || feature.geometry.type !== 'Point') return;
+			const clusterId = feature.properties?.cluster_id;
+			const src = map.getSource('found-places') as GeoJSONSource | undefined;
+			if (!src || typeof clusterId !== 'number') return;
+			try {
+				const zoom = await src.getClusterExpansionZoom(clusterId);
+				map.easeTo({
+					center: feature.geometry.coordinates as [number, number],
+					zoom: Math.min(zoom + 0.5, 11)
+				});
+			} catch {
+				// Ignore transient cluster errors
+			}
+		});
+
+		map.on('click', 'found-places-point', (e) => {
+			const placeId = e.features?.[0]?.properties?.placeId;
+			if (typeof placeId === 'string') {
+				options.onPlaceSelect?.(placeId);
+			}
+		});
+
+		map.on('click', 'found-corridors-line', (e) => {
+			const corridorId = e.features?.[0]?.properties?.corridorId;
+			if (typeof corridorId === 'string') {
+				options.onCorridorSelect?.(corridorId);
+			}
+		});
+
+		map.on('mouseenter', 'found-places-point', (e) => {
+			map.getCanvas().style.cursor = 'pointer';
+			const placeId = e.features?.[0]?.properties?.placeId;
+			if (typeof placeId === 'string') options.onPlaceHover?.(placeId);
+		});
+
+		map.on('mouseleave', 'found-places-point', () => {
+			map.getCanvas().style.cursor = '';
+			options.onPlaceHover?.(null);
+		});
+
+		map.on('mouseenter', 'found-places-cluster', () => {
+			map.getCanvas().style.cursor = 'pointer';
+		});
+
+		map.on('mouseleave', 'found-places-cluster', () => {
+			map.getCanvas().style.cursor = '';
+		});
+
+		map.on('mouseenter', 'found-corridors-line', () => {
+			map.getCanvas().style.cursor = 'pointer';
+		});
+
+		map.on('mouseleave', 'found-corridors-line', () => {
+			map.getCanvas().style.cursor = '';
+		});
+	};
+
+	bindInteractions();
+
+	map.on('style.load', () => {
+		applyProjectionSafe(currentProjection);
+		syncSources();
+		if (activePmtilesUrl) {
+			void attachPmtilesLayers(activePmtilesUrl, activePmtilesArchive ?? undefined);
+		}
+	});
+
+	map.on('load', () => {
+		isReady = true;
+		applyProjectionSafe(currentProjection);
+		syncSources();
+		options.onReady?.();
+	});
+
+	return {
+		map,
+
+		setData(bundle: PublishedBundle, filters: AtlasMapFilters = {}) {
+			latestBundle = bundle;
+			latestFilters = filters;
+			if (map.isStyleLoaded()) {
+				syncSources();
+			}
+		},
+
+		flyToPlace(place: Place, flyOptions = {}) {
+			if (typeof place.lat !== 'number' || typeof place.lng !== 'number') return;
+			const targetZoom =
+				flyOptions.zoom ??
+				(place.precision === 'exact'
+					? 9.5
+					: place.precision === 'city'
+						? 7.5
+						: place.precision === 'county'
+							? 6.2
+							: place.precision === 'region'
+								? 5.0
+								: 3.5);
+			map.flyTo({
+				center: [place.lng, place.lat],
+				zoom: targetZoom,
+				duration: flyOptions.duration ?? 900,
+				essential: true
+			});
+		},
+
+		fitToCorridors(padding = 64) {
+			if (lastCorridorCoords.length === 0) return;
+			const bounds = new maplibregl.LngLatBounds();
+			for (const coord of lastCorridorCoords) {
+				bounds.extend(coord);
+			}
+			map.fitBounds(bounds, { padding, maxZoom: 6.5, duration: 850 });
+		},
+
+		resetView() {
+			map.flyTo({
+				center: defaultCenter,
+				zoom: defaultZoom,
+				pitch: 0,
+				bearing: 0,
+				duration: 750
+			});
+		},
+
+		setTheme(theme: AtlasMapTheme) {
+			if (theme === currentTheme) return;
+			currentTheme = theme;
+			map.setStyle(buildOfflineStyle(currentTheme, currentProjection, worldGeoJsonUrl));
+		},
+
+		setProjection(projection: AtlasMapProjection) {
+			if (projection === currentProjection) return;
+			currentProjection = projection;
+			applyProjectionSafe(currentProjection);
+		},
+
+		async loadLocalPmtiles(file: File) {
+			const archive = new PMTiles(new FileSource(file));
+			const key = `local-${Date.now()}-${file.name}`;
+			protocol.add(archive);
+			// Register by archive.source.getKey()
+			const archiveUrl = archive.source.getKey();
+			activePmtilesArchive = archive;
+			activePmtilesUrl = archiveUrl || key;
+			activePmtilesName = file.name;
+
+			const header = await archive.getHeader();
+			const bounds: [number, number, number, number] = [
+				header.minLon,
+				header.minLat,
+				header.maxLon,
+				header.maxLat
+			];
+
+			if (map.isStyleLoaded()) {
+				await attachPmtilesLayers(activePmtilesUrl, archive);
+			}
+
+			if (
+				Number.isFinite(bounds[0]) &&
+				Number.isFinite(bounds[1]) &&
+				Number.isFinite(bounds[2]) &&
+				Number.isFinite(bounds[3])
+			) {
+				map.fitBounds(
+					[
+						[bounds[0], bounds[1]],
+						[bounds[2], bounds[3]]
+					],
+					{ padding: 48, maxZoom: 11, duration: 900 }
+				);
+			}
+
+			return { name: file.name, bounds };
+		},
+
+		getRenderedDebugState(): AtlasMapDebugState {
+			const center = map.getCenter();
+			return {
+				ready: isReady,
+				theme: currentTheme,
+				projection: currentProjection,
+				center: [Number(center.lng.toFixed(4)), Number(center.lat.toFixed(4))],
+				zoom: Number(map.getZoom().toFixed(2)),
+				visiblePlaceCount: lastCounts.places,
+				visibleCorridorCount: lastCounts.corridors,
+				visibleHaloCount: lastCounts.halos,
+				pmtilesLoaded: Boolean(activePmtilesUrl),
+				pmtilesName: activePmtilesName
+			};
+		},
+
+		destroy() {
+			map.remove();
+		}
+	};
+}

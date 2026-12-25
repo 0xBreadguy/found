@@ -1,0 +1,20 @@
+{
+  "name": "found",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Portable, privacy-by-construction family archive engine, verification suite, and elegant research viewer",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "bun --filter @found/web dev",
+    "build": "bun --filter @found/core build && bun --filter @found/web build",
+    "typecheck": "bun --filter @found/core typecheck && bun --filter @found/cli typecheck && bun --filter @found/verify typecheck && bun --filter @found/web typecheck",
+    "test": "bun test packages/core packages/cli packages/verify",
+    "verify:oracle": "bun run packages/verify/src/run-all.ts",
+    "verify:moon": "cd packages/oracle-moonbit && moon test",
+    "verify:all": "bun run typecheck && bun run test && bun run verify:moon && bun run verify:oracle"
+  }
+}
