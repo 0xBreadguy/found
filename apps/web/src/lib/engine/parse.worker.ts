@@ -5,6 +5,7 @@ import {
 	assertSupportedSchemaVersion,
 	collectProtectedLivingNames,
 	detectGedcomEncoding,
+	explainLivingStatuses,
 	parseGedcomToArchive,
 	projectToPublicBundle,
 	scanTextForPii,
@@ -262,6 +263,24 @@ function wantedFromBundle(bundle: PublishedBundle): Map<string, string[]> {
 	return wanted;
 }
 
+function protectionNotice(archive: PrivateArchive, referenceYear: number): string | null {
+	const total = archive.people.length;
+	const decisions = explainLivingStatuses(archive, referenceYear);
+	let protectedCount = 0;
+	let presumedCount = 0;
+	for (const decision of decisions.values()) {
+		if (!decision.protected) continue;
+		protectedCount++;
+		if (decision.status === 'presumed_living' && decision.reason !== 'restricted') presumedCount++;
+	}
+	if (protectedCount === 0) return null;
+	const head = `${protectedCount} of ${total} ${total === 1 ? 'person has' : 'people have'} protected details`;
+	if (presumedCount > 0) {
+		return `${head} (${presumedCount} without a death record who could be 110 or younger). To show a deceased ancestor, record their death (a date or DEAT Y) in your genealogy app and reopen.`;
+	}
+	return `${head} (marked living or private).`;
+}
+
 function parseJsonPayload(text: string, fileName: string, referenceYear: number): ParsedPayload {
 	const parsed = JSON.parse(text) as Record<string, unknown>;
 	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -281,7 +300,7 @@ function parseJsonPayload(text: string, fileName: string, referenceYear: number)
 			warnings:
 				redacted > 0
 					? [
-							`This family bundle named ${redacted} living ${redacted === 1 ? 'relative' : 'relatives'}. Local mode shows them as “Living Relative” and withholds records about them.`
+							`This family bundle named ${redacted} living ${redacted === 1 ? 'relative' : 'relatives'}. Local mode shows them as “Protected relative” and withholds records about them.`
 						]
 					: [],
 			wanted: wantedFromBundle(bundle)
@@ -295,11 +314,10 @@ function parseJsonPayload(text: string, fileName: string, referenceYear: number)
 			referenceYear,
 			keepRedactedPlaceholders: true
 		});
+		const notice = protectionNotice(archive, referenceYear);
 		return {
 			bundle,
-			warnings: [
-				'Loaded private archive locally and projected strictly in public-strict mode (living relatives redacted in-browser; zero network upload).'
-			],
+			warnings: notice ? [notice] : [],
 			wanted: wantedFromBundle(bundle)
 		};
 	}
@@ -341,10 +359,8 @@ function parseGedcomPayload(text: string, fileName: string, referenceYear: numbe
 		keepRedactedPlaceholders: true
 	});
 
-	const warnings = [
-		...parserWarnings,
-		'Imported GEDCOM locally in Web Worker and projected strictly in public-strict mode (zero network requests).'
-	];
+	const notice = protectionNotice(archive, referenceYear);
+	const warnings = [...(notice ? [notice] : []), ...parserWarnings];
 	// Should the projection itself ever publish GEDCOM media, it is the authority.
 	if (bundle.media.length > 0) return { bundle, warnings, wanted: wantedFromBundle(bundle) };
 
@@ -528,7 +544,7 @@ function processZip(req: ParseWorkerRequest, bytes: Uint8Array, referenceYear: n
 }
 
 function processBuffer(req: ParseWorkerRequest): ParseWorkerSuccess {
-	const referenceYear = req.referenceYear ?? new Date().getFullYear();
+	const referenceYear = req.referenceYear ?? new Date().getUTCFullYear();
 	const bytes = new Uint8Array(req.buffer);
 	const ext = getExtension(req.fileName);
 

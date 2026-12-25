@@ -144,7 +144,7 @@ export async function loadBundleFromFile(file: File): Promise<LoadedLocalBundleR
 			id,
 			fileName: file.name,
 			buffer,
-			referenceYear: new Date().getFullYear()
+			referenceYear: new Date().getUTCFullYear()
 		};
 		worker.postMessage(request, [buffer]);
 	});

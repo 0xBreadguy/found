@@ -22,6 +22,7 @@ const tags: Record<string, EventKind> = {
   BIRT: "birth",
   DEAT: "death",
   BURI: "burial",
+  CREM: "burial",
   MARR: "marriage",
   RESI: "residence",
   OCCU: "occupation",
@@ -201,8 +202,10 @@ export function parseGedcomToArchive(
   }
   function event(line: Line, ids: string[]) {
     const kind = tags[line.tag]!;
-    const raw = field(line, "DATE")?.trim(),
-      label = field(line, "PLAC")?.trim();
+    const dateNode = children(line, "DATE")[0];
+    const placeNode = children(line, "PLAC")[0];
+    const raw = dateNode && !restriction(dateNode) ? dateNode.value.trim() : undefined;
+    const label = placeNode && !restriction(placeNode) ? placeNode.value.trim() : undefined;
     const date = raw ? parseFuzzyDate(raw) : undefined;
     const placeId = label ? place(label) : undefined;
     const privateOnly = Boolean(restriction(line));
@@ -281,9 +284,12 @@ export function parseGedcomToArchive(
       }
       const value = node.value.trim().toUpperCase();
       if (!Object.hasOwn(tags, node.tag) || value === "N") continue;
-      // An empty death event would itself be proof of death to the living solver.
-      if ((node.tag === "DEAT" || node.tag === "BURI") && value !== "Y" &&
-          !field(node, "DATE")?.trim() && !field(node, "PLAC")?.trim()) continue;
+      // An empty death/burial/cremation event (or one whose only date/place is restricted)
+      // must not become proof of death to the living solver.
+      const isDeathLike = node.tag === "DEAT" || node.tag === "BURI" || node.tag === "CREM";
+      const hasPublicDate = children(node, "DATE").some((d) => !restriction(d) && d.value.trim());
+      const hasPublicPlace = children(node, "PLAC").some((pl) => !restriction(pl) && pl.value.trim());
+      if (isDeathLike && value !== "Y" && !hasPublicDate && !hasPublicPlace) continue;
       const e = event(node, [p.id]);
       if (e.privateOnly) continue;
       if (e.kind === "birth") {
@@ -294,9 +300,15 @@ export function parseGedcomToArchive(
         p.death = e.date;
         p.deathPlaceId = e.placeId;
       }
-      if (e.kind === "burial") p.burialPlaceId = e.placeId;
-      // Dated evidence must remain relative to the projection's reference year.
-      if ((e.kind === "death" || e.kind === "burial") && !e.date)
+      if (node.tag === "BURI") p.burialPlaceId = e.placeId;
+      // Dated evidence stays relative to the projection's reference year, but an
+      // affirmative Y or place with no parseable years still proves death.
+      const hasBoundedOrDatedYear = e.date?.earliestYear != null || e.date?.latestYear != null;
+      if (
+        (e.kind === "death" || e.kind === "burial") &&
+        !hasBoundedOrDatedYear &&
+        (value === "Y" || Boolean(e.placeId))
+      )
         p.livingStatus = "deceased";
       if (e.kind === "occupation") p.occupation = node.value;
     }
@@ -451,7 +463,17 @@ export function exportArchiveToGedcom(data: PrivateArchive | PublishedBundle): s
         : "description" in e
           ? e.description
           : undefined;
-    write(1, tag, tag === "OCCU" ? description : !e.date && !e.placeId ? "Y" : "");
+    const writeYes =
+      tag !== "OCCU" &&
+      ((!e.date && !e.placeId) ||
+        (e.kind === "death" &&
+          e.date?.earliestYear == null &&
+          e.date?.latestYear == null &&
+          e.personIds.some((id) => {
+            const owner = data.people.find((p) => p.id === id);
+            return owner && "livingStatus" in owner && owner.livingStatus === "deceased";
+          })));
+    write(1, tag, tag === "OCCU" ? description : writeYes ? "Y" : "");
     if ("privateOnly" in e && e.privateOnly) write(2, "RESN", "PRIVACY");
     if (e.date) write(2, "DATE", e.date.raw);
     const label = e.placeLabel ?? places.get(e.placeId ?? "");
