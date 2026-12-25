@@ -1,6 +1,6 @@
 import { hasFamilyAccess, isAuthRequired } from "../../lib/auth";
 import { json, methodNotAllowed } from "../../lib/http";
-import { ALLOWED_MIME_TYPES, MAX_FILES_PER_SUBMISSION, MAX_UPLOAD_BYTES } from "../../lib/r2";
+import { ALLOWED_MIME_TYPES, MAX_FILES_PER_SUBMISSION, MAX_UPLOAD_BYTES, resolveIntakeBucket } from "../../lib/r2";
 import type { PagesContext } from "../../types";
 
 /**
@@ -10,7 +10,7 @@ import type { PagesContext } from "../../types";
 export async function onRequest({ request, env }: PagesContext): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed("GET");
   return json({
-    intakeEnabled: Boolean(env.INTAKE_BUCKET),
+    intakeEnabled: Boolean(resolveIntakeBucket(env)),
     authRequired: isAuthRequired(env),
     authenticated: await hasFamilyAccess(request, env),
     maxUploadBytes: MAX_UPLOAD_BYTES,

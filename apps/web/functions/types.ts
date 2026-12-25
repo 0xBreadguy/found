@@ -56,9 +56,33 @@ export interface R2BucketLike {
   delete(keys: string | string[]): Promise<void>;
 }
 
+export interface KVNamespaceLike {
+  put(
+    key: string,
+    value: ArrayBuffer | ArrayBufferView | string,
+    options?: { metadata?: Record<string, unknown> },
+  ): Promise<void>;
+  getWithMetadata<M = Record<string, unknown>>(
+    key: string,
+    type: "arrayBuffer",
+  ): Promise<{ value: ArrayBuffer | null; metadata: M | null }>;
+  list(options?: {
+    prefix?: string;
+    limit?: number;
+    cursor?: string;
+  }): Promise<{
+    keys: Array<{ name: string; metadata?: Record<string, unknown> }>;
+    list_complete: boolean;
+    cursor?: string;
+  }>;
+  delete(key: string): Promise<void>;
+}
+
 export interface Env {
-  /** Private R2 bucket for quarantined family submissions. Unbound = intake disabled. */
+  /** Private R2 bucket for quarantined family submissions. Preferred when R2 is enabled. */
   INTAKE_BUCKET?: R2BucketLike;
+  /** Optional Cloudflare KV fallback when R2 is not yet enabled on the account (up to 25 MiB/key). */
+  INTAKE_KV?: KVNamespaceLike;
   /** Shared family passcode. Unset = fully public static site (demo / public-strict). */
   FAMILY_PASSCODE?: string;
   /** Extra HMAC key material for session cookies. Rotating it signs everyone out. */

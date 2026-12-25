@@ -189,3 +189,112 @@ export function parseInboxKey(key: string): InboxKey | null {
   }
   return null;
 }
+
+// --- Storage adapter: R2 primary, Cloudflare KV fallback ---
+
+import type { Env, KVNamespaceLike, R2BucketLike, R2ListOptionsLike, R2ObjectBodyLike, R2ObjectLike, R2PutOptionsLike } from "../types";
+
+interface KvStoredMeta {
+  contentType?: string;
+  contentDisposition?: string;
+  cacheControl?: string;
+  size?: number;
+  uploaded?: string;
+  customMetadata?: Record<string, string>;
+}
+
+function kvAsBucket(kv: KVNamespaceLike): R2BucketLike {
+  return {
+    async put(key: string, value: ArrayBuffer | ArrayBufferView | string, options?: R2PutOptionsLike): Promise<R2ObjectLike> {
+      const bytes =
+        typeof value === "string"
+          ? new TextEncoder().encode(value)
+          : value instanceof ArrayBuffer
+            ? new Uint8Array(value)
+            : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      const uploaded = new Date();
+      const metadata: KvStoredMeta = {
+        contentType: options?.httpMetadata?.contentType,
+        contentDisposition: options?.httpMetadata?.contentDisposition,
+        cacheControl: options?.httpMetadata?.cacheControl,
+        size: bytes.byteLength,
+        uploaded: uploaded.toISOString(),
+        customMetadata: options?.customMetadata,
+      };
+      await kv.put(key, bytes, { metadata: metadata as unknown as Record<string, unknown> });
+      return { key, size: bytes.byteLength, uploaded, httpMetadata: options?.httpMetadata, customMetadata: options?.customMetadata };
+    },
+    async get(key: string): Promise<R2ObjectBodyLike | null> {
+      const res = await kv.getWithMetadata<KvStoredMeta>(key, "arrayBuffer");
+      if (res.value === null) return null;
+      const bytes = new Uint8Array(res.value);
+      const meta = res.metadata ?? {};
+      return {
+        key,
+        size: bytes.byteLength,
+        uploaded: meta.uploaded ? new Date(meta.uploaded) : undefined,
+        httpMetadata: {
+          contentType: meta.contentType,
+          contentDisposition: meta.contentDisposition,
+          cacheControl: meta.cacheControl,
+        },
+        customMetadata: meta.customMetadata,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        }),
+        async arrayBuffer() {
+          return res.value!;
+        },
+        async text() {
+          return new TextDecoder().decode(bytes);
+        },
+      };
+    },
+    async list(options?: R2ListOptionsLike) {
+      const prefix = options?.prefix ?? "";
+      const delimiter = options?.delimiter;
+      const page = await kv.list({ prefix, limit: 1000, cursor: options?.cursor });
+      const objects: R2ObjectLike[] = [];
+      const prefixSet = new Set<string>();
+      for (const k of page.keys) {
+        if (delimiter) {
+          const rest = k.name.slice(prefix.length);
+          const idx = rest.indexOf(delimiter);
+          if (idx !== -1) {
+            prefixSet.add(prefix + rest.slice(0, idx + delimiter.length));
+            continue;
+          }
+        }
+        const meta = (k.metadata ?? {}) as KvStoredMeta;
+        objects.push({
+          key: k.name,
+          size: meta.size ?? 0,
+          uploaded: meta.uploaded ? new Date(meta.uploaded) : undefined,
+          httpMetadata: { contentType: meta.contentType },
+          customMetadata: meta.customMetadata,
+        });
+      }
+      const delimitedPrefixes = [...prefixSet].sort().slice(0, options?.limit ?? prefixSet.size);
+      return {
+        objects,
+        delimitedPrefixes,
+        truncated: !page.list_complete,
+        cursor: page.list_complete ? undefined : page.cursor,
+      };
+    },
+    async delete(keys: string | string[]) {
+      const list = Array.isArray(keys) ? keys : [keys];
+      for (const k of list) await kv.delete(k);
+    },
+  };
+}
+
+/** Returns the bound quarantined inbox store (R2 preferred, KV fallback), or null in static mode. */
+export function resolveIntakeBucket(env: Env): R2BucketLike | null {
+  if (env.INTAKE_BUCKET) return env.INTAKE_BUCKET;
+  if (env.INTAKE_KV) return kvAsBucket(env.INTAKE_KV);
+  return null;
+}

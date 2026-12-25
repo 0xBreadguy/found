@@ -1,7 +1,7 @@
 import type { IntakeSubmission } from "@found/core/schema";
 import { verifyOwnerBearer } from "../../lib/auth";
 import { apiError, json, methodNotAllowed, readJsonObject } from "../../lib/http";
-import { INBOX_PREFIX, isSubmissionId, parseInboxKey, submissionKey } from "../../lib/r2";
+import { INBOX_PREFIX, isSubmissionId, parseInboxKey, resolveIntakeBucket, submissionKey } from "../../lib/r2";
 import type { PagesContext, R2BucketLike } from "../../types";
 
 /** Each listed submission costs one R2 read; stay well inside the per-request subrequest budget. */
@@ -28,8 +28,8 @@ export async function onRequest({ request, env }: PagesContext): Promise<Respons
   if (auth !== "ok") {
     return apiError(401, "unauthorized", "A valid owner token is required.", { "WWW-Authenticate": "Bearer" });
   }
-  const bucket = env.INTAKE_BUCKET;
-  if (!bucket) return apiError(503, "intake_disabled", "No intake bucket is bound to this site.");
+  const bucket = resolveIntakeBucket(env);
+  if (!bucket) return apiError(503, "intake_disabled", "No intake store is bound to this site.");
 
   if (request.method === "POST") return acknowledge(request, bucket);
   const url = new URL(request.url);

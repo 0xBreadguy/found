@@ -10,7 +10,7 @@ import type { EventKind, IntakeAttachmentMeta, IntakeSubmission } from "@found/c
 import type { PagesContext, R2BucketLike } from "../types";
 import { hasFamilyAccess } from "./auth";
 import { apiError, isCrossOrigin, json, methodNotAllowed } from "./http";
-import { buildSubmissionId, submissionKey } from "./r2";
+import { buildSubmissionId, resolveIntakeBucket, submissionKey } from "./r2";
 
 export const MAX_JSON_BODY_BYTES = 64 * 1024;
 
@@ -42,7 +42,8 @@ export type IntakeGuard = { ok: true; bucket: R2BucketLike } | { ok: false; resp
 export async function guardIntakeWrite(context: PagesContext): Promise<IntakeGuard> {
   const { request, env } = context;
   if (request.method !== "POST") return { ok: false, response: methodNotAllowed("POST") };
-  if (!env.INTAKE_BUCKET) {
+  const bucket = resolveIntakeBucket(env);
+  if (!bucket) {
     return { ok: false, response: apiError(503, "intake_disabled", "Family intake is not enabled on this site.") };
   }
   if (isCrossOrigin(request)) {
@@ -51,7 +52,7 @@ export async function guardIntakeWrite(context: PagesContext): Promise<IntakeGua
   if (!(await hasFamilyAccess(request, env))) {
     return { ok: false, response: apiError(401, "unauthorized", "Enter the family passcode to continue.") };
   }
-  return { ok: true, bucket: env.INTAKE_BUCKET };
+  return { ok: true, bucket };
 }
 
 // --- Field readers (collect every problem, never throw) ---
