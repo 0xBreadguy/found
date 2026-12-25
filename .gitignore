@@ -14,12 +14,15 @@ _build/
 apps/web/static/local-preview/
 apps/web/static/family/
 local-exports/
-intake/
-evidence/
+/intake/
+/evidence/
 **/*.local.json
 .env
 .env.*
 !.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
 
 # OS / editor
 .DS_Store

@@ -23,8 +23,8 @@ Import the singleton `archiveStore` (or construct an isolated instance with `cre
 
 ### Boot Priority Order
 1. `?data=<same-origin-relative-path>` (strictly validated: must start with `/` or `./`; external URLs rejected)
-2. `/family/published-bundle.json` (deployed family archive → `sourceKind = 'family'`)
-3. `/local-preview/published-bundle.json` (gitignored private local preview, served in dev/preview only → `sourceKind = 'family'`)
+2. In dev (`import.meta.env.DEV`): `/local-preview/published-bundle.json` (gitignored private local preview, taking priority over any stale local `static/family/` export → `sourceKind = 'family'`)
+3. `/family/published-bundle.json` (deployed family archive → `sourceKind = 'family'`)
 4. `/demo/published-bundle.json` (bundled static fictional demo → `sourceKind = 'demo'`)
 5. In-memory `createDemoBundle()` fallback (`@found/core`) so the app never boots empty.
 

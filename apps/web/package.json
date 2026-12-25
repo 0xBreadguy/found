@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
-    "build": "vite build && bun run ../../packages/cli/src/cli.ts seal-csp --build=build",
+    "build": "vite build && bun run ../../packages/cli/src/cli.ts seal-csp --build=build && bun run scripts/build-worker.ts",
     "preview": "vite preview",
     "prepare": "svelte-kit sync || true",
     "typecheck": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",

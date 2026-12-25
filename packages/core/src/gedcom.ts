@@ -80,9 +80,43 @@ function parseLines(text: string, warnings: string[]) {
   return roots;
 }
 
+export type GedcomEncoding = "utf-16le" | "utf-16be" | "windows-1252" | "utf-8";
+
+/**
+ * Sniff GEDCOM byte encoding without relying on DOM/Node globals so `@found/core`
+ * stays dependency-free while both the CLI and Web Worker share one rule.
+ */
+export function detectGedcomEncoding(bytes: Uint8Array): {
+  encoding: GedcomEncoding;
+  warning?: string;
+} {
+  if (bytes.length >= 2) {
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) return { encoding: "utf-16le" };
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) return { encoding: "utf-16be" };
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return { encoding: "utf-8" };
+  }
+  const probeLen = Math.min(bytes.length, 4096);
+  let head = "";
+  for (let i = 0; i < probeLen; i++) head += String.fromCharCode(bytes[i] ?? 0);
+  const charMatch = /(?:^|[\r\n])1[ \t]+CHAR[ \t]+([^\r\n]+)/i.exec(head);
+  const declared = charMatch?.[1]?.trim().toUpperCase();
+  if (declared === "ANSI" || declared === "WINDOWS-1252" || declared === "CP1252" || declared === "IBMPC") {
+    return { encoding: "windows-1252" };
+  }
+  if (declared === "ANSEL") {
+    return {
+      encoding: "utf-8",
+      warning: "GEDCOM declares CHAR ANSEL, which is not natively decoded; convert to UTF-8 if accents look garbled.",
+    };
+  }
+  return { encoding: "utf-8" };
+}
+
 export function parseGedcomToArchive(
   text: string,
-  opts: { archiveId?: string; title?: string } = {},
+  opts: { archiveId?: string; title?: string; probandId?: string } = {},
 ) {
   const archive = emptyArchive(opts.archiveId ?? "gedcom", opts.title ?? "GEDCOM import");
   const warnings: string[] = [];
@@ -110,12 +144,21 @@ export function parseGedcomToArchive(
     });
   }
   const media = new Map<string, PrivateMediaItem>();
-  function linkMedia(node: Line, personId: string) {
+  const restrictedMediaPaths = new Set<string>();
+  const normalizeMediaPath = (src: string) =>
+    src.replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "").toLowerCase();
+  function linkMedia(node: Line, personId: string, enclosingRestricted = false) {
     const object = records.get(node.value.trim()) ?? node;
-    if (restriction(node) || restriction(object)) return;
+    const nodeRestricted = enclosingRestricted || Boolean(restriction(node) || restriction(object));
     for (const file of children(object, "FILE")) {
       const src = file.value.trim();
-      if (!src || restriction(file)) continue;
+      if (!src) continue;
+      const isRestricted = nodeRestricted || Boolean(restriction(file));
+      const norm = normalizeMediaPath(src);
+      if (isRestricted) {
+        restrictedMediaPaths.add(norm);
+        continue;
+      }
       let item = media.get(src);
       if (!item) {
         const ext = src.split(".").at(-1)!.toLowerCase();
@@ -177,12 +220,28 @@ export function parseGedcomToArchive(
       epistemic: "documented",
       sourceIds: privateOnly ? undefined : cite(line, ids),
     };
+    for (const obje of children(line, "OBJE")) {
+      for (const id of ids) linkMedia(obje, id, privateOnly);
+    }
     archive.events.push(e);
     return e;
   }
   for (const line of roots.filter((r) => r.tag === "INDI")) {
     const ref = line.xref ?? "@missing_" + people.size + "@";
-    if (people.has(ref)) continue;
+    const dup = people.get(ref);
+    if (dup) {
+      // Fail closed if a duplicate INDI record carries a privacy restriction or media reference.
+      const dupResn = restriction(line) ?? children(line, "NAME").map(restriction).find(Boolean);
+      if (dupResn) dup.restriction = dup.restriction ?? dupResn;
+      for (const node of line.children) {
+        if (node.tag === "OBJE") linkMedia(node, dup.id, Boolean(dup.restriction));
+        else if (Object.hasOwn(tags, node.tag)) {
+          const evResn = Boolean(dup.restriction || restriction(node));
+          for (const obje of children(node, "OBJE")) linkMedia(obje, dup.id, evResn);
+        }
+      }
+      continue;
+    }
     const name = field(line, "NAME") ?? "";
     const [given, surname] = name.split("/");
     const sex = field(line, "SEX");
@@ -207,7 +266,11 @@ export function parseGedcomToArchive(
     archive.probandId ||= p.id;
     p.sourceIds = cite(line, [p.id]);
     for (const node of line.children) {
-      if (node.tag === "OBJE") linkMedia(node, p.id);
+      if (node.tag === "OBJE") linkMedia(node, p.id, Boolean(p.restriction));
+      if (node.tag === "SOUR") {
+        const sourResn = Boolean(p.restriction || restriction(node));
+        for (const obje of children(node, "OBJE")) linkMedia(obje, p.id, sourResn);
+      }
       if (node.tag === "FAMS") family(node.value.trim()).parents.add(p.id);
       if (node.tag === "FAMC") {
         const links = family(node.value.trim()).children;
@@ -251,8 +314,15 @@ export function parseGedcomToArchive(
   }
   for (const [ref, f] of families) {
     if (!f.record) warnings.push("Missing family record " + ref);
-    if (f.record && restriction(f.record)) continue;
+    const famRestricted = Boolean(f.record && restriction(f.record));
     const pair = [...f.parents];
+    if (f.record) {
+      const famPeople = [...pair, ...f.children.keys()];
+      for (const obje of children(f.record, "OBJE")) {
+        for (const pid of famPeople) linkMedia(obje, pid, famRestricted);
+      }
+    }
+    if (famRestricted) continue;
     const marr = f.record && children(f.record, "MARR").find((n) => !restriction(n) && n.value.trim().toUpperCase() !== "N");
     const marriage = marr && pair.length ? event(marr, pair) : undefined;
     if (pair.length >= 2)
@@ -275,6 +345,85 @@ export function parseGedcomToArchive(
           toId,
           epistemic: "documented",
         });
+  }
+  const restrictedPeople = new Set(archive.people.filter((p) => p.restriction).map((p) => p.id));
+  if (restrictedMediaPaths.size > 0 || restrictedPeople.size > 0) {
+    archive.media = archive.media.filter(
+      (m) =>
+        !restrictedMediaPaths.has(normalizeMediaPath(m.src)) &&
+        !m.mentions.some((id) => restrictedPeople.has(id)),
+    );
+  }
+  if (archive.people.length > 0) {
+    const parentsOf = new Map<string, string[]>();
+    const bioParentsOf = new Map<string, string[]>();
+    for (const r of archive.relationships) {
+      if (!r.kind.endsWith("_parent")) continue;
+      const list = parentsOf.get(r.toId);
+      if (list) list.push(r.fromId);
+      else parentsOf.set(r.toId, [r.fromId]);
+      if (r.kind === "biological_parent") {
+        const bio = bioParentsOf.get(r.toId);
+        if (bio) bio.push(r.fromId);
+        else bioParentsOf.set(r.toId, [r.fromId]);
+      }
+    }
+    const byId = new Map(archive.people.map((p) => [p.id, p]));
+    if (opts.probandId && byId.has(opts.probandId)) {
+      archive.probandId = opts.probandId;
+    } else if (archive.probandId && (parentsOf.get(archive.probandId)?.length ?? 0) === 0 && parentsOf.size > 0) {
+      // Ancestor-first export: pick the person with the deepest recorded pedigree
+      // (cycle-safe BFS), breaking ties by latest birth year then file order.
+      const pedigreeDepth = (startId: string): number => {
+        const visited = new Set<string>([startId]);
+        let frontier = [startId];
+        let depth = 0;
+        while (frontier.length > 0) {
+          const next: string[] = [];
+          for (const id of frontier) {
+            for (const pid of parentsOf.get(id) ?? []) {
+              if (!visited.has(pid)) {
+                visited.add(pid);
+                next.push(pid);
+              }
+            }
+          }
+          if (next.length > 0) depth++;
+          frontier = next;
+        }
+        return depth;
+      };
+      let bestId = archive.probandId;
+      let bestDepth = 0;
+      let bestYear = -Infinity;
+      for (const p of archive.people) {
+        if (!parentsOf.has(p.id)) continue;
+        const depth = pedigreeDepth(p.id);
+        const year = p.birth?.sortYear ?? p.birth?.latestYear ?? p.birth?.earliestYear ?? -Infinity;
+        if (depth > bestDepth || (depth === bestDepth && year > bestYear)) {
+          bestDepth = depth;
+          bestYear = year;
+          bestId = p.id;
+        }
+      }
+      archive.probandId = bestId;
+    }
+    // Assign cycle-safe minimum ancestor generation (1 = proband) via BFS over biological parents.
+    if (archive.probandId) {
+      const queue: Array<{ id: string; gen: number }> = [{ id: archive.probandId, gen: 1 }];
+      const seen = new Set<string>([archive.probandId]);
+      for (let i = 0; i < queue.length; i++) {
+        const { id, gen } = queue[i]!;
+        const person = byId.get(id);
+        if (person) person.generation = gen;
+        for (const pid of bioParentsOf.get(id) ?? []) {
+          if (!seen.has(pid)) {
+            seen.add(pid);
+            queue.push({ id: pid, gen: gen + 1 });
+          }
+        }
+      }
+    }
   }
   if (!archive.people.length) warnings.push("No individuals found");
   return { archive, warnings };

@@ -44,7 +44,7 @@ function readWaveManifests(source: string): unknown[] {
   if (!isDirectory(dir)) return [];
   return readdirSync(dir)
     .filter((name) => name.endsWith("-nodes.json"))
-    .sort()
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
     .map((name) => {
       const manifest = readJsonFile(join(dir, name));
       const isList = Array.isArray(manifest);
@@ -54,7 +54,16 @@ function readWaveManifests(source: string): unknown[] {
     });
 }
 
-function inventoryEvidence(source: string): { entry: EvidenceEntry; absolutePath: string; slots: number[] }[] {
+const SKIP_HINTS: Record<string, string> = {
+  pdf_metadata: "strip PDF metadata or convert pages to JPEG/PNG before importing",
+  pdf_embedded_exif: "PDF contains an embedded EXIF image block; rasterize pages to JPEG/PNG",
+  unrecognized_type: "supported evidence formats are JPEG, PNG and metadata-free PDF",
+  extension_mismatch: "rename the file extension to match its actual JPEG/PNG/PDF bytes",
+};
+
+function inventoryEvidence(
+  source: string,
+): { entry: EvidenceEntry; absolutePath: string; filename: string; slots: number[]; sniffed: string | null }[] {
   const dir = join(source, "evidence");
   if (!isDirectory(dir)) return [];
   return listFiles(dir).map((relative) => {
@@ -64,7 +73,9 @@ function inventoryEvidence(source: string): { entry: EvidenceEntry; absolutePath
     const slots = evidenceSlots(filename);
     return {
       absolutePath,
+      filename,
       slots,
+      sniffed,
       entry: {
         src: `evidence/${relative}`,
         category: CATEGORY_BY_FOLDER[relative.split("/")[0] ?? ""] ?? "document",
@@ -82,6 +93,7 @@ export function runImportGenealogy(argv: string[]): number {
     "copy-evidence": { type: "string" },
     title: { type: "string" },
     "reference-year": { type: "string" },
+    verbose: { type: "boolean" },
   });
   const source = resolve(flags.source);
   if (!isDirectory(source)) throw new CliError(`--source is not a directory: ${flags.source}`);
@@ -93,7 +105,7 @@ export function runImportGenealogy(argv: string[]): number {
   const snapshot = { title: flags.title, generatedAt: new Date().toISOString(), tickets, waveManifests };
 
   const archive = adaptGenealogySnapshot({ ...snapshot, evidenceFiles: evidence.map((item) => item.entry) });
-  const skipped: Record<string, number> = {};
+  const skipped: Record<string, string[]> = {};
   let copied = 0;
   if (flags["copy-evidence"] !== undefined) {
     const destination = resolve(flags["copy-evidence"]);
@@ -101,6 +113,7 @@ export function runImportGenealogy(argv: string[]): number {
       throw new CliError("--copy-evidence must not point inside the source evidence/ directory.");
     }
     const mediaByPath = new Map(archive.media.map((m) => [m.src, m]));
+    const personIds = new Set(archive.people.map((p) => p.id));
     const deceased = new Set<string>();
     for (const person of archive.people) {
       if (!person.restriction && resolveLivingStatus(person, archive, referenceYear) === "deceased")
@@ -110,7 +123,10 @@ export function runImportGenealogy(argv: string[]): number {
       const media = mediaByPath.get(item.entry.src);
       let reason: string | null = null;
       if (item.slots.length === 0) reason = "no_person_prefix";
-      else if (!media?.mentions.length || !media.mentions.every((id) => deceased.has(id))) reason = "living_or_unknown_person";
+      else if (item.sniffed === null) reason = "unrecognized_type";
+      else if (typeFromExtension(item.filename) !== item.sniffed) reason = "extension_mismatch";
+      else if (!media?.mentions.length || !media.mentions.every((id) => personIds.has(id))) reason = "unknown_person";
+      else if (!media.mentions.every((id) => deceased.has(id))) reason = "living_or_unknown_person";
       else {
         const prepared = prepareEvidence(item.entry.src, new Uint8Array(readFileSync(item.absolutePath)));
         if (prepared.ok) {
@@ -119,7 +135,10 @@ export function runImportGenealogy(argv: string[]): number {
           copied++;
         } else reason = prepared.reason;
       }
-      if (reason !== null) skipped[reason] = (skipped[reason] ?? 0) + 1;
+      if (reason !== null) {
+        if (!skipped[reason]) skipped[reason] = [];
+        skipped[reason]!.push(item.entry.src);
+      }
     }
   }
 
@@ -132,7 +151,13 @@ export function runImportGenealogy(argv: string[]): number {
   );
   if (flags["copy-evidence"] !== undefined) {
     console.log(`  evidence copied (metadata stripped): ${copied} of ${evidence.length} -> ${flags["copy-evidence"]}`);
-    for (const [reason, count] of Object.entries(skipped).sort()) console.log(`    skipped ${count}: ${reason}`);
+    for (const [reason, paths] of Object.entries(skipped).sort(([a], [b]) => a.localeCompare(b))) {
+      const hint = SKIP_HINTS[reason] ? ` (${SKIP_HINTS[reason]})` : "";
+      console.log(`    skipped ${paths.length}: ${reason}${hint}`);
+      if (flags.verbose) {
+        for (const p of paths) console.log(`      - ${p}`);
+      }
+    }
   } else if (evidence.length > 0) {
     console.log(`  evidence inventoried: ${evidence.length} files (not copied; pass --copy-evidence=<dir> to publish any)`);
   }

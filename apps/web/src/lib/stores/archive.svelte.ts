@@ -488,8 +488,8 @@ export class ArchiveStore {
 	/**
 	 * Loads the archive in strict priority order:
 	 * 1. `?data=<same-origin-relative-path>`
-	 * 2. `/family/published-bundle.json` (a deployed family archive)
-	 * 3. `/local-preview/published-bundle.json` (gitignored private local preview, dev only)
+	 * 2. In dev only: `/local-preview/published-bundle.json` (gitignored private local preview)
+	 * 3. `/family/published-bundle.json` (a deployed family archive)
 	 * 4. `/demo/published-bundle.json` (bundled static fictional demo)
 	 * 5. In-memory `createDemoBundle()` fallback (guaranteed zero-network boot)
 	 */
@@ -515,15 +515,17 @@ export class ArchiveStore {
 				];
 			}
 
+			if (import.meta.env.DEV) {
+				const localPreview = await fetchValidatedBundle('/local-preview/published-bundle.json');
+				if (localPreview) {
+					this.applyBundle(localPreview, 'family', '/local-preview/published-bundle.json');
+					return;
+				}
+			}
+
 			const family = await fetchValidatedBundle('/family/published-bundle.json');
 			if (family) {
 				this.applyBundle(family, 'family', '/family/published-bundle.json');
-				return;
-			}
-
-			const localPreview = await fetchValidatedBundle('/local-preview/published-bundle.json');
-			if (localPreview) {
-				this.applyBundle(localPreview, 'family', '/local-preview/published-bundle.json');
 				return;
 			}
 

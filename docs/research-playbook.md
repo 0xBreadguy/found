@@ -78,7 +78,7 @@ Long family trees sprawl quickly if notes live in one giant document. Borrowing 
 
 ## 5. Feeding findings into Found
 
-Once your research is in GEDCOM (`.ged` / `.gdz`) or a structured snapshot directory (`tickets/A-*.json`, `notes/*-nodes.json`, `evidence/**`), turn it into a verified Found archive inside `.local-data/`:
+Once your research is in GEDCOM (`.ged` for the CLI; `.ged` / `.gdz` for the zero-install browser drop-in) or a structured snapshot directory (`tickets/A-*.json`, `notes/*-nodes.json`, `evidence/**`), turn it into a verified Found archive inside `.local-data/`:
 
 ```bash
 # Option A: From a structured research snapshot

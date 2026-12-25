@@ -4,8 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { brotliCompressSync, gzipSync } from "node:zlib";
 import { checkCanaryBundle, distArgument } from "../src/canary-scan.ts";
-import { checkHeaders, findPrivateStrings, scanDist, SENTINELS } from "../src/dist-scan.ts";
-import { checkNVersion, runOracle } from "../src/n-version-oracle.ts";
+import { checkHeaders, findPrivateStrings, MAX_PAGES_ASSET_BYTES, REQUIRED_GATE_MARKER, scanDist, SENTINELS } from "../src/dist-scan.ts";
 import { checkLifecycle, checkMutations, DESIGN_RULES } from "../src/spock-verifier.ts";
 
 describe("publish lifecycle", () => {
@@ -37,20 +36,6 @@ describe("publish lifecycle", () => {
       "flagLivingMention",
     ]);
   });
-});
-
-describe("MoonBit oracle", () => {
-  test("a malformed payload throws instead of returning verdicts", () => {
-    expect(() => runOracle(["L|a|nonsense"], 1)).toThrow("line 1");
-    expect(() => runOracle([], 0)).toThrow("empty payload");
-  });
-
-  test("agrees with core on every case", () => {
-    const result = checkNVersion();
-    expect(result.discrepancies).toEqual([]);
-    expect(result.livingCases).toBeGreaterThan(5000);
-    expect(result.chronologyCases).toBeGreaterThan(2000);
-  }, 60_000);
 });
 
 describe("canary bundle", () => {
@@ -106,9 +91,10 @@ describe("artifact scan", () => {
     expect(findPrivateStrings("1908-06-17 and 12-123-45-67890")).toEqual([]);
   });
 
-  test("rejects a family-passcode bundle unless the deploy is declared gated", () => {
+  test("rejects a family-passcode bundle unless the deploy is declared gated with a gated _worker.js", () => {
     const bundle = (mode: string) => JSON.stringify({ projectionMode: mode, people: [] }, null, 2);
     const family = bundle("family-passcode");
+    const gatedWorker = `export const GATE_MARKER = "${REQUIRED_GATE_MARKER}";`;
     for (const [name, content] of Object.entries({
       "local-preview/published-bundle.json": family,
       "nested.json": JSON.stringify({ data: { bundle: JSON.parse(family) } }),
@@ -119,7 +105,20 @@ describe("artifact scan", () => {
       expect(scan({ _headers: HEADERS, [name]: content }).problems).toEqual([
         `${name}: family-passcode bundle (--allow-family-bundle is only for gated deploys)`,
       ]);
-      expect(scan({ _headers: HEADERS, [name]: content }, { allowFamilyBundle: true }).ok).toBe(true);
+      // Even with --allow-family-bundle, missing or ungated _worker.js must fail closed.
+      expect(scan({ _headers: HEADERS, [name]: content }, { allowFamilyBundle: true }).ok).toBe(false);
+      expect(
+        scan(
+          { _headers: HEADERS, "_worker.js": "export default { fetch() {} }", [name]: content },
+          { allowFamilyBundle: true },
+        ).ok,
+      ).toBe(false);
+      expect(
+        scan(
+          { _headers: HEADERS, "_worker.js": gatedWorker, [name]: content },
+          { allowFamilyBundle: true },
+        ).ok,
+      ).toBe(true);
     }
     // The public bundle, and viewer code that merely knows the mode, both pass.
     expect(
@@ -129,6 +128,47 @@ describe("artifact scan", () => {
         "a.js": 'b.projectionMode==="family-passcode"?"Family":"Public"',
       }).problems
     ).toEqual([]);
+  });
+
+  test("enforces Cloudflare Pages 25 MiB asset cap, orphan evidence check, and binary sentinel/SSN scanning", () => {
+    const oversized = new Uint8Array(MAX_PAGES_ASSET_BYTES + 1);
+    const overRes = scan({ _headers: HEADERS, "big.bin": oversized });
+    expect(overRes.ok).toBe(false);
+    expect(overRes.problems.some((p) => p.includes("25 MiB"))).toBe(true);
+
+    // JPEG magic bytes with an SSN embedded in an unstripped comment must still fail.
+    const jpegWithSsn = Buffer.concat([
+      Buffer.from([0xff, 0xd8, 0xff, 0xfe, 0x00, 0x10]),
+      Buffer.from("SSN 123-45-6789"),
+      Buffer.from([0xff, 0xd9]),
+    ]);
+    expect(scan({ _headers: HEADERS, "photo.jpg": jpegWithSsn }).ok).toBe(false);
+
+    // Clean JPEG passes.
+    const cleanJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+    expect(scan({ _headers: HEADERS, "photo.jpg": cleanJpeg }).ok).toBe(true);
+
+    // Orphan file under evidence/ not referenced by sibling published-bundle.json fails.
+    const pubBundle = JSON.stringify({
+      kind: "published-bundle",
+      projectionMode: "public-strict",
+      media: [{ id: "m1", src: "evidence/portraits/a2.jpg" }],
+    });
+    expect(
+      scan({
+        _headers: HEADERS,
+        "family/published-bundle.json": pubBundle,
+        "family/evidence/portraits/a2.jpg": cleanJpeg,
+      }).problems,
+    ).toEqual([]);
+    const orphanRes = scan({
+      _headers: HEADERS,
+      "family/published-bundle.json": pubBundle,
+      "family/evidence/portraits/a2.jpg": cleanJpeg,
+      "family/evidence/portraits/stale-living.jpg": cleanJpeg,
+    });
+    expect(orphanRes.ok).toBe(false);
+    expect(orphanRes.problems[0]).toContain("unreferenced evidence file");
   });
 
   test("finds source maps", () => {
@@ -149,8 +189,13 @@ describe("artifact scan", () => {
     expect(checkHeaders(`${HEADERS}/embed\n  ! Content-Security-Policy\n`)).toHaveLength(1);
     expect(csp("img-src 'self'")).toHaveLength(1);
     expect(csp("default-src *")).toHaveLength(1);
+    expect(csp("default-src https:")).toHaveLength(1);
     expect(csp("default-src 'self'; script-src 'self' 'unsafe-eval'")).toHaveLength(1);
+    expect(csp("default-src 'self'; script-src 'self' 'unsafe-inline'")).toHaveLength(1);
+    expect(csp("default-src 'self'; connect-src *")).toHaveLength(1);
     expect(csp("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'")).toEqual([]);
+    // Unsealed inline <script> in built HTML fails until seal-csp adds its hash.
+    expect(scan({ _headers: HEADERS, "index.html": "<script>console.log(1)</script>" }).ok).toBe(false);
   });
 
   test("--dist needs a directory", () => {

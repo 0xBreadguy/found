@@ -30,7 +30,14 @@ export function runOracle(lines: string[], records: number): string[] {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
-  if (run.error) throw new Error(`cannot run the MoonBit oracle: ${run.error.message}`);
+  if (run.error) {
+    const code = (run.error as NodeJS.ErrnoException).code;
+    const hint =
+      code === "ENOENT" || /not found/i.test(run.error.message)
+        ? ' — install MoonBit (`curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash`) or run `bun run verify:ts` for the partial TypeScript-only check'
+        : "";
+    throw new Error(`cannot run the MoonBit oracle: ${run.error.message}${hint}`);
+  }
   const output = run.stdout.trimEnd().split("\n");
   if (run.status !== 0 || output.pop() !== `END|${records}`) {
     throw new Error(

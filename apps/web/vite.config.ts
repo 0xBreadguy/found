@@ -19,7 +19,7 @@ const MIME_BY_EXT: Record<string, string> = {
 	'.pdf': 'application/pdf'
 };
 
-function resolveLocalPreviewDir(): string | null {
+function candidateLocalPreviewDirs(): string[] {
 	const candidates: string[] = [];
 	if (process.env.FOUND_LOCAL_PREVIEW_DIR) {
 		candidates.push(path.resolve(process.env.FOUND_LOCAL_PREVIEW_DIR));
@@ -37,6 +37,10 @@ function resolveLocalPreviewDir(): string | null {
 	} catch {
 		// Ignore when outside a git repo
 	}
+	return [...new Set(candidates)];
+}
+
+function resolveLocalPreviewDir(candidates: readonly string[]): string | null {
 	for (const dir of candidates) {
 		if (fs.existsSync(path.join(dir, 'published-bundle.json'))) return dir;
 	}
@@ -49,6 +53,7 @@ function resolveLocalPreviewDir(): string | null {
  * private family files into public `apps/web/build/` output.
  */
 function localPreviewPlugin(): Plugin {
+	const candidates = candidateLocalPreviewDirs();
 	const mount = (middlewares: {
 		use: (
 			fn: (
@@ -62,26 +67,40 @@ function localPreviewPlugin(): Plugin {
 			) => void
 		) => void;
 	}) => {
-		const previewDir = resolveLocalPreviewDir();
-		if (!previewDir) return;
 		middlewares.use((req, res, next) => {
 			if (!req.url || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
 			const pathname = req.url.split('?')[0] ?? '';
 			if (!pathname.startsWith('/local-preview/')) return next();
-			const rel = decodeURIComponent(pathname.slice('/local-preview/'.length));
+			const previewDir = resolveLocalPreviewDir(candidates);
+			if (!previewDir) return next();
+			let rel: string;
+			try {
+				rel = decodeURIComponent(pathname.slice('/local-preview/'.length));
+			} catch {
+				return next();
+			}
 			if (!rel || rel.includes('..') || path.isAbsolute(rel)) return next();
 			const target = path.resolve(previewDir, rel);
 			if (!target.startsWith(previewDir + path.sep) || !fs.existsSync(target)) return next();
-			const stat = fs.statSync(target);
+			let realRoot: string;
+			let realTarget: string;
+			try {
+				realRoot = fs.realpathSync(previewDir);
+				realTarget = fs.realpathSync(target);
+			} catch {
+				return next();
+			}
+			if (!realTarget.startsWith(realRoot + path.sep)) return next();
+			const stat = fs.statSync(realTarget);
 			if (!stat.isFile()) return next();
-			const ext = path.extname(target).toLowerCase();
+			const ext = path.extname(realTarget).toLowerCase();
 			res.statusCode = 200;
 			res.setHeader('Content-Type', MIME_BY_EXT[ext] ?? 'application/octet-stream');
 			res.setHeader('Cache-Control', 'no-store');
 			if (req.method === 'HEAD') {
 				res.end();
 			} else {
-				res.end(fs.readFileSync(target));
+				res.end(fs.readFileSync(realTarget));
 			}
 		});
 	};

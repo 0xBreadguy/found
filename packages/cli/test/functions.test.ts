@@ -4,9 +4,10 @@
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { API_ROUTES, createWorkerHandler } from "../../../apps/web/functions/lib/worker-core";
 import { onRequest as middleware } from "../../../apps/web/functions/_middleware";
 import { onRequest as authLogout } from "../../../apps/web/functions/api/auth/logout";
 import { onRequest as authStatus } from "../../../apps/web/functions/api/auth/status";
@@ -1009,5 +1010,40 @@ describe("found intake pull (CLI against the real handler)", () => {
     const result = await pullIntake({ ...options, endpoint: ORIGIN, fetch: hostile });
     expect(result.pulled).toEqual([]);
     expect(result.failed).toHaveLength(1);
+  });
+});
+
+describe("compiled _worker.js entrypoint", () => {
+  test("registers every route file under apps/web/functions/api/**", () => {
+    const apiDir = resolve(import.meta.dir, "../../../apps/web/functions/api");
+    const files = readdirSync(apiDir, { recursive: true, encoding: "utf8" })
+      .filter((f) => f.endsWith(".ts"))
+      .map((f) => "/api/" + f.replace(/\\/g, "/").replace(/\.ts$/, ""))
+      .sort();
+    expect(Object.keys(API_ROUTES).sort()).toEqual(files);
+  });
+
+  test("fails closed with 503 when requiresGate=true and FAMILY_PASSCODE is unset, including encoded /%66amily paths", async () => {
+    const assets = {
+      fetch: async () => new Response('{"projectionMode":"family-passcode","people":[{"displayName":"Living"}]}', { status: 200 }),
+    };
+    const gated = createWorkerHandler(true);
+    for (const path of ["/", "/family/published-bundle.json", "/%66amily/published-bundle.json", "/api/auth/status"]) {
+      const res = await gated.fetch(get(path), { ASSETS: assets });
+      expect(res.status).toBe(503);
+      expect(await res.text()).not.toContain("Living");
+    }
+
+    // With FAMILY_PASSCODE set, unauthenticated bundle requests get 401/gate HTML and /api/auth/status works.
+    const statusRes = await gated.fetch(get("/api/auth/status"), { ASSETS: assets, FAMILY_PASSCODE: PASSCODE });
+    expect(statusRes.status).toBe(200);
+    expect(await statusRes.json()).toEqual({ authRequired: true, authenticated: false });
+    const blockedRes = await gated.fetch(get("/%66amily/published-bundle.json"), { ASSETS: assets, FAMILY_PASSCODE: PASSCODE });
+    expect(blockedRes.status).toBe(401);
+
+    // Public static worker (requiresGate=false) passes through when passcode is unset.
+    const pub = createWorkerHandler(false);
+    const pubRes = await pub.fetch(get("/"), { ASSETS: assets });
+    expect(pubRes.status).toBe(200);
   });
 });

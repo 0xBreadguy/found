@@ -778,3 +778,74 @@ test("two-person GEDCOM families preserve all biological edges across record ord
   }
   check([], rows);
 });
+
+test("GEDCOM fails closed on duplicate restricted INDI pointers and event-level shared living media", () => {
+  const ged = [
+    "0 HEAD",
+    "0 @I1@ INDI",
+    "1 NAME Ada /Vale/",
+    "1 BIRT",
+    "2 DATE 1850",
+    "1 DEAT Y",
+    "1 OBJE @M1@",
+    "0 @I1@ INDI",
+    "1 NAME Ada /Vale/",
+    "1 RESN PRIVACY",
+    "0 @I2@ INDI",
+    "1 NAME Eli /Vale/",
+    "1 BIRT",
+    "2 DATE 1860",
+    "1 DEAT Y",
+    "1 OBJE @M2@",
+    "0 @I3@ INDI",
+    "1 NAME Living /Vale/",
+    "1 BIRT",
+    "2 DATE 1995",
+    "1 CENS",
+    "2 DATE 2000",
+    "2 OBJE @M2@",
+    "0 @M1@ OBJE",
+    "1 FILE photos/ada.jpg",
+    "0 @M2@ OBJE",
+    "1 FILE photos/shared.jpg",
+    "0 TRLR",
+  ].join("\n");
+  const { archive: a, warnings } = parseGedcomToArchive(ged);
+  expect(warnings.some((w) => w.includes("Duplicate GEDCOM pointer @I1@"))).toBeTrue();
+  // Later duplicate INDI carried RESN PRIVACY -> propagated to p_I1 so she is redacted!
+  expect(a.people.find((p) => p.id === "p_I1")?.restriction).toBe("PRIVACY");
+  const pub = projectToPublicBundle(a, strict);
+  expect(pub.people.find((p) => p.id === "p_I1")?.isRedactedPlaceholder).toBeTrue();
+  // Shared photo attached via living person's 2 OBJE under CENS must record both mentions!
+  const shared = a.media.find((m) => m.src === "photos/shared.jpg");
+  expect(shared?.mentions.sort()).toEqual(["p_I2", "p_I3"]);
+  // Restricted person's photo is dropped completely.
+  expect(a.media.find((m) => m.src === "photos/ada.jpg")).toBeUndefined();
+});
+
+test("GEDCOM assigns cycle-safe ancestor generations and picks deepest leaf on ancestor-first exports", () => {
+  const ged = [
+    "0 HEAD",
+    "0 @I1@ INDI", "1 NAME Founder /North/", "1 BIRT", "2 DATE 1820", "1 DEAT Y", "1 FAMS @F1@",
+    "0 @I2@ INDI", "1 NAME Parent /North/", "1 BIRT", "2 DATE 1850", "1 DEAT Y", "1 FAMC @F1@", "1 FAMS @F2@",
+    "0 @I3@ INDI", "1 NAME Leaf /North/", "1 BIRT", "2 DATE 1880", "1 DEAT Y", "1 FAMC @F2@",
+    "0 @F1@ FAM", "1 HUSB @I1@", "1 CHIL @I2@",
+    "0 @F2@ FAM", "1 HUSB @I2@", "1 CHIL @I3@",
+    "0 TRLR",
+  ].join("\n");
+  const { archive: a } = parseGedcomToArchive(ged);
+  expect(a.probandId).toBe("p_I3");
+  expect(a.people.find((p) => p.id === "p_I3")?.generation).toBe(1);
+  expect(a.people.find((p) => p.id === "p_I2")?.generation).toBe(2);
+  expect(a.people.find((p) => p.id === "p_I1")?.generation).toBe(3);
+  expect(projectToPublicBundle(a, strict).stats.maxGeneration).toBe(3);
+});
+
+test("adapter treats statusRecommendation=living as living across mixed waves", () => {
+  const a = adaptGenealogySnapshot({
+    tickets: [{ id: "A-1", title: "Alex North", status: "open" }],
+    waveManifests: [[{ ahnentafel: 1, statusRecommendation: "Living" }]],
+  });
+  expect(a.people[0]?.livingStatus).toBe("living");
+  expect(projectToPublicBundle(a, strict).people[0]?.isRedactedPlaceholder).toBeTrue();
+});

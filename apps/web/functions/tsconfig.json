@@ -8,5 +8,5 @@
       "@found/core/schema": ["../../../packages/core/src/schema.ts"]
     }
   },
-  "include": ["./**/*.ts"]
+  "include": ["./**/*.ts", "../worker.ts"]
 }

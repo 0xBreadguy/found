@@ -13,9 +13,13 @@
     "dev": "bun --filter @found/web dev",
     "build": "bun --filter @found/core build && bun --filter @found/web build",
     "typecheck": "bun --filter @found/core typecheck && bun --filter @found/cli typecheck && bun --filter @found/verify typecheck && bun --filter @found/web typecheck",
-    "test": "bun test packages/core packages/cli packages/verify",
-    "verify:oracle": "bun run packages/verify/src/run-all.ts",
+    "test": "bun test packages/core packages/cli packages/verify/test/verify.test.ts",
+    "verify:ts": "bun run typecheck && bun run test && bun run packages/verify/src/canary-scan.ts",
+    "verify:oracle": "bun test packages/verify/test/oracle.test.ts && bun run packages/verify/src/run-all.ts",
     "verify:moon": "cd packages/oracle-moonbit && moon test",
-    "verify:all": "bun run typecheck && bun run test && bun run verify:moon && bun run verify:oracle"
+    "verify:all": "bun run typecheck && bun run test && bun run verify:moon && bun run verify:oracle",
+    "pages:dev": "cd apps/web && wrangler pages dev",
+    "pages:deploy": "bun run build && bun run packages/verify/src/canary-scan.ts --dist=apps/web/build && cd apps/web && wrangler pages deploy",
+    "pages:deploy:family": "bun run build && bun run packages/verify/src/canary-scan.ts --dist=apps/web/build --allow-family-bundle && cd apps/web && wrangler pages deploy"
   }
 }

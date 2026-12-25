@@ -4,6 +4,7 @@ import { unzipSync } from 'fflate';
 import {
 	assertSupportedSchemaVersion,
 	collectProtectedLivingNames,
+	detectGedcomEncoding,
 	parseGedcomToArchive,
 	projectToPublicBundle,
 	scanTextForPii,
@@ -69,20 +70,45 @@ const MAX_ZIP_ENTRIES = 500;
 const MAX_ENTRY_BYTES = 25 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 100 * 1024 * 1024;
 
-function decodeTextBytes(bytes: Uint8Array): string {
-	// Detect UTF-16 LE/BE BOM or UTF-8 BOM
+function decodeTextBytes(bytes: Uint8Array, isGedcom = false): { text: string; warnings: string[] } {
+	const warnings: string[] = [];
+	if (isGedcom) {
+		const detected = detectGedcomEncoding(bytes);
+		if (detected.warning) warnings.push(detected.warning);
+		if (detected.encoding === 'utf-16le') {
+			return { text: new TextDecoder('utf-16le').decode(bytes.subarray(2)), warnings };
+		}
+		if (detected.encoding === 'utf-16be') {
+			return { text: new TextDecoder('utf-16be').decode(bytes.subarray(2)), warnings };
+		}
+		if (detected.encoding === 'windows-1252') {
+			warnings.push('Decoded ANSI/Windows-1252 GEDCOM bytes as windows-1252.');
+			return { text: new TextDecoder('windows-1252').decode(bytes), warnings };
+		}
+		const payload =
+			bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+				? bytes.subarray(3)
+				: bytes;
+		try {
+			return { text: new TextDecoder('utf-8', { fatal: true }).decode(payload), warnings };
+		} catch {
+			warnings.push('GEDCOM file is not valid UTF-8; fell back to windows-1252 decoding.');
+			return { text: new TextDecoder('windows-1252').decode(payload), warnings };
+		}
+	}
+	// Detect UTF-16 LE/BE BOM or UTF-8 BOM for JSON / sniffed files
 	if (bytes.length >= 2) {
 		if (bytes[0] === 0xff && bytes[1] === 0xfe) {
-			return new TextDecoder('utf-16le').decode(bytes.subarray(2));
+			return { text: new TextDecoder('utf-16le').decode(bytes.subarray(2)), warnings };
 		}
 		if (bytes[0] === 0xfe && bytes[1] === 0xff) {
-			return new TextDecoder('utf-16be').decode(bytes.subarray(2));
+			return { text: new TextDecoder('utf-16be').decode(bytes.subarray(2)), warnings };
 		}
 	}
 	if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-		return new TextDecoder('utf-8').decode(bytes.subarray(3));
+		return { text: new TextDecoder('utf-8').decode(bytes.subarray(3)), warnings };
 	}
-	return new TextDecoder('utf-8').decode(bytes);
+	return { text: new TextDecoder('utf-8').decode(bytes), warnings };
 }
 
 function getExtension(path: string): string {
@@ -447,11 +473,13 @@ function processZip(req: ParseWorkerRequest, bytes: Uint8Array, referenceYear: n
 
 	const dataBytes = inflateEntries(bytes, new Set([dataEntry.name]))[dataEntry.name];
 	if (!dataBytes) throw new Error(`Could not read "${dataEntry.name}" from "${req.fileName}".`);
-	const text = decodeTextBytes(dataBytes);
-	const { bundle, warnings, wanted } =
-		getExtension(dataEntry.name) === '.ged'
-			? parseGedcomPayload(text, req.fileName, referenceYear)
-			: parseJsonPayload(text, dataEntry.name, referenceYear);
+	const isGed = getExtension(dataEntry.name) === '.ged';
+	const decoded = decodeTextBytes(dataBytes, isGed);
+	const parsed = isGed
+		? parseGedcomPayload(decoded.text, req.fileName, referenceYear)
+		: parseJsonPayload(decoded.text, dataEntry.name, referenceYear);
+	const { bundle, wanted } = parsed;
+	const warnings = [...decoded.warnings, ...parsed.warnings];
 
 	// Only pictures the tree actually refers to are inflated; the rest of the
 	// archive is never unpacked. An exact path wins over a bare file name.
@@ -515,14 +543,20 @@ function processBuffer(req: ParseWorkerRequest): ParseWorkerSuccess {
 		extractedMedia: []
 	});
 
-	if (ext === '.ged') return done(parseGedcomPayload(decodeTextBytes(bytes), req.fileName, referenceYear));
-	if (ext === '.json') return done(parseJsonPayload(decodeTextBytes(bytes), req.fileName, referenceYear));
+	if (ext === '.ged') {
+		const decoded = decodeTextBytes(bytes, true);
+		const res = parseGedcomPayload(decoded.text, req.fileName, referenceYear);
+		return done({ ...res, warnings: [...decoded.warnings, ...res.warnings] });
+	}
+	if (ext === '.json') return done(parseJsonPayload(decodeTextBytes(bytes).text, req.fileName, referenceYear));
 
 	// Sniff content if extension is non-standard
-	const text = decodeTextBytes(bytes).trimStart();
-	if (text.startsWith('{')) return done(parseJsonPayload(text, req.fileName, referenceYear));
-	if (text.startsWith('0 HEAD') || /\n0 @[^@]+@ INDI/.test(text)) {
-		return done(parseGedcomPayload(text, req.fileName, referenceYear));
+	const sniffedText = decodeTextBytes(bytes).text.trimStart();
+	if (sniffedText.startsWith('{')) return done(parseJsonPayload(sniffedText, req.fileName, referenceYear));
+	if (sniffedText.startsWith('0 HEAD') || /\n0 @[^@]+@ INDI/.test(sniffedText)) {
+		const decoded = decodeTextBytes(bytes, true);
+		const res = parseGedcomPayload(decoded.text, req.fileName, referenceYear);
+		return done({ ...res, warnings: [...decoded.warnings, ...res.warnings] });
 	}
 
 	throw new Error(

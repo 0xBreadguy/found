@@ -17,7 +17,7 @@ import {
   scanTextForPii,
   verifyReviewedText,
 } from "@found/core";
-import { CliError, parseFlags, parseYear, writeJsonAtomic } from "../lib/cli-kit";
+import { CliError, EXIT_USAGE, parseFlags, parseYear, writeJsonAtomic } from "../lib/cli-kit";
 import { readPrivateArchive } from "../lib/archive-file";
 
 export function runReviewDeceased(argv: string[]): number {
@@ -40,6 +40,25 @@ export function runReviewDeceased(argv: string[]): number {
   );
 
   const archive = readPrivateArchive(flags.input);
+
+  // Validate the full consent list before mutating anything or writing output.
+  if (consentIds.size > 0) {
+    const peopleById = new Map(archive.people.map((p) => [p.id, p]));
+    const unknownIds = [...consentIds].filter((id) => !peopleById.has(id));
+    if (unknownIds.length > 0) {
+      throw new CliError(
+        `Unknown person ID(s) in --consent-living-ids: ${unknownIds.join(", ")}. Nothing was written to ${flags.out}.`,
+        EXIT_USAGE,
+      );
+    }
+    const restrictedIds = [...consentIds].filter((id) => Boolean(peopleById.get(id)?.restriction));
+    if (restrictedIds.length > 0) {
+      throw new CliError(
+        `Cannot consent privacy-restricted person ID(s) in --consent-living-ids: ${restrictedIds.join(", ")}. Nothing was written to ${flags.out}.`,
+        EXIT_USAGE,
+      );
+    }
+  }
 
   const reviewedAt = new Date().toISOString();
   const deceasedIds = new Set<string>();

@@ -17,11 +17,11 @@ import { runSealCsp } from "./commands/seal-csp";
 const USAGE = `found — privacy-by-construction family archive tools
 
 Usage:
-  found import-genealogy --source=<dir> --out=<private.json> [--copy-evidence=<dir>] [--title="..."] [--reference-year=YYYY]
+  found import-genealogy --source=<dir> --out=<private.json> [--copy-evidence=<dir>] [--title="..."] [--reference-year=YYYY] [--verbose]
       Convert a research snapshot (tickets/A-*.json, notes/*-nodes.json, evidence/**) into a private archive.
       --copy-evidence copies metadata-stripped images/PDFs of provably deceased people only.
 
-  found import-gedcom --input=<file.ged> --out=<private.json> [--title="..."]
+  found import-gedcom --input=<file.ged> --out=<private.json> [--title="..."] [--proband=<id>]
       Convert a GEDCOM 5.5.1 / 7.0 file into a private archive.
 
   found audit --input=<private.json> [--reference-year=YYYY]

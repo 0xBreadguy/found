@@ -353,6 +353,65 @@ describe("import-genealogy -> audit -> export", () => {
     expect(await main(["audit", `--input=${join(scratch, "bundle-public-strict.json")}`])).toBe(1);
     expect(await main(["export", `--input=${join(scratch, "missing.json")}`, `--out=${join(scratch, "never.json")}`])).toBe(1);
   });
+
+  test("review-deceased rejects unknown or privacy-restricted --consent-living-ids before writing", async () => {
+    const a = readJson<PrivateArchive>("private.local.json");
+    a.people.push({
+      id: "p_restricted",
+      displayName: "Restricted Person",
+      livingStatus: "living",
+      restriction: "PRIVACY",
+      epistemic: "candidate",
+      researchStatus: "living",
+      confidence: "unverified",
+    });
+    const input = write("consent-input.json", JSON.stringify(a));
+    const out = join(scratch, "consent-out.json");
+    expect(await main(["review-deceased", `--input=${input}`, `--out=${out}`, "--reviewer=Editor", "--consent-living-ids=p_a1,p_typo"])).toBe(2);
+    expect(existsSync(out)).toBe(false);
+    expect(await main(["review-deceased", `--input=${input}`, `--out=${out}`, "--reviewer=Editor", "--consent-living-ids=p_restricted"])).toBe(2);
+    expect(existsSync(out)).toBe(false);
+    expect(await main(["review-deceased", `--input=${input}`, `--out=${out}`, "--reviewer=Editor", "--consent-living-ids=p_a1"])).toBe(0);
+    expect(existsSync(out)).toBe(true);
+  });
+
+  test("import-genealogy classifies unrecognized types separately from living_or_unknown_person and prints hints", async () => {
+    output.length = 0;
+    const code = await main([
+      "import-genealogy",
+      `--source=${join(scratch, "snapshot")}`,
+      `--out=${join(scratch, "classified.json")}`,
+      `--copy-evidence=${join(scratch, "classified-evidence")}`,
+      "--reference-year=2026",
+    ]);
+    expect(code).toBe(0);
+    const logs = output.join("\n");
+    expect(logs).toContain("unrecognized_type");
+    expect(logs).toContain("pdf_embedded_exif");
+  });
+});
+
+describe("import-gedcom", () => {
+  test("rejects .gdz/ZIP and empty/garbage files without touching preexisting output, and decodes ANSI", async () => {
+    const existing = write("keep-me.json", '{"keep":true}\n');
+    const fakeZip = write("tree.gdz", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]));
+    expect(await main(["import-gedcom", `--input=${fakeZip}`, `--out=${existing}`])).toBe(2);
+    expect(readFileSync(existing, "utf8")).toBe('{"keep":true}\n');
+
+    const junk = write("junk.ged", "not a gedcom file at all\n");
+    expect(await main(["import-gedcom", `--input=${junk}`, `--out=${existing}`])).toBe(1);
+    expect(readFileSync(existing, "utf8")).toBe('{"keep":true}\n');
+
+    const ansiBytes = Buffer.from(
+      "0 HEAD\r\n1 CHAR ANSI\r\n0 @I1@ INDI\r\n1 NAME Jos\u00e9 /M\u00fcller/\r\n1 BIRT\r\n2 DATE 1860\r\n1 DEAT Y\r\n0 TRLR\r\n",
+      "latin1",
+    );
+    const ansiPath = write("ansi.ged", ansiBytes);
+    const ansiOut = join(scratch, "ansi-out.json");
+    expect(await main(["import-gedcom", `--input=${ansiPath}`, `--out=${ansiOut}`])).toBe(0);
+    const parsed = readJson<PrivateArchive>("ansi-out.json");
+    expect(parsed.people[0]?.displayName).toBe("José Müller");
+  });
 });
 
 test("intake returns failure on unreadable or unacknowledged submissions and records only confirmed IDs", async () => {

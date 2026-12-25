@@ -78,7 +78,13 @@ export interface KVNamespaceLike {
   delete(key: string): Promise<void>;
 }
 
+export interface AssetsFetcherLike {
+  fetch(input: Request | string, init?: RequestInit): Promise<Response>;
+}
+
 export interface Env {
+  /** Cloudflare Pages static asset binding (present inside compiled `_worker.js`). */
+  ASSETS?: AssetsFetcherLike;
   /** Private R2 bucket for quarantined family submissions. Preferred when R2 is enabled. */
   INTAKE_BUCKET?: R2BucketLike;
   /** Optional Cloudflare KV fallback when R2 is not yet enabled on the account (up to 25 MiB/key). */

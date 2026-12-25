@@ -137,7 +137,7 @@ The site itself ships with a strict content security policy (`connect-src 'self'
 </picture>
 </p>
 
-**On your own device:** drop in a `.ged`, a `.gdz` (a GEDCOM file zipped with its photos) or a Found `.json`. It's parsed inside your browser tab, and living people are removed before anything is drawn. You can keep a copy in that browser's private storage or let it go when you close the tab.
+**On your own device:** drop in a `.ged`, a `.gdz` (a GEDCOM file zipped with its photos) or a Found `.json`. It's parsed inside your browser tab, and living people are removed before anything is drawn. You can save a copy in that browser's private storage and restore it later from **Open local tree** (photos inside a `.gdz` stay with the current tab only).
 
 **With your family:** put the archive behind a shared passcode and let relatives send in scans, corrections and missing people. Submissions land in a quarantined store that's never served back to visitors. You pull them down with `found intake pull`, check them against the record and decide what goes in.
 
@@ -158,12 +158,11 @@ It starts on the fictional demo archive. Drag your file onto the page to open it
 
 ### 2. Put it on Cloudflare Pages
 
-**Public site.** No secrets needed. This publishes the demo archive until you add a bundle of your own:
+**Public site.** No secrets needed. This publishes the demo archive until you export your own `public-strict` bundle to `apps/web/static/family/published-bundle.json` (plus any stripped `evidence/` beside it — that folder is gitignored). Set your own project name in `apps/web/wrangler.toml`, create it once, then deploy:
 
 ```bash
-bun run build
-bun run packages/verify/src/canary-scan.ts --dist=apps/web/build
-cd apps/web && wrangler pages deploy
+(cd apps/web && wrangler pages project create <your-project-name>)
+bun run pages:deploy
 ```
 
 <details>
@@ -171,24 +170,24 @@ cd apps/web && wrangler pages deploy
 
 <br>
 
-1. Export a `family-passcode` bundle to `apps/web/static/family/published-bundle.json`. That folder is gitignored, so family data stays out of git. Living relatives are named only if you've marked them as consenting.
-2. Set `ARCHIVE_MODE = "family-passcode"` in `apps/web/wrangler.toml`. If the passcode is ever missing, the site returns a `503` instead of opening up.
-3. Add the secrets (each one is explained in [`.env.example`](.env.example)):
+1. Pick an available project name in `apps/web/wrangler.toml`, create the Cloudflare Pages project once, and add the secrets **from `apps/web/`** (for local `bun run pages:dev`, copy the Pages variables from [`.env.example`](.env.example) to `apps/web/.dev.vars`, which is gitignored):
 
    ```bash
-   wrangler pages secret put FAMILY_PASSCODE      # shared family passcode
-   wrangler pages secret put FAMILY_INVITE_TOKEN  # rotatable ?invite= link token
-   wrangler pages secret put SESSION_SECRET       # openssl rand -base64 32
-   wrangler pages secret put OWNER_PULL_TOKEN     # openssl rand -base64 32
+   (cd apps/web && wrangler pages project create <your-project-name>)
+   (cd apps/web && wrangler pages secret put FAMILY_PASSCODE)      # shared family passcode
+   (cd apps/web && wrangler pages secret put FAMILY_INVITE_TOKEN)  # rotatable ?invite= link token
+   (cd apps/web && wrangler pages secret put SESSION_SECRET)       # openssl rand -base64 32
+   (cd apps/web && wrangler pages secret put OWNER_PULL_TOKEN)     # openssl rand -base64 32
    ```
 
-4. For intake, bind an R2 bucket (`INTAKE_BUCKET`, recommended) or a KV namespace (`INTAKE_KV`) in `apps/web/wrangler.toml`.
-5. Build, scan and deploy:
+2. Uncomment `ARCHIVE_MODE = "family-passcode"` in `apps/web/wrangler.toml` (once `wrangler.toml` exists, Cloudflare treats it as the source of truth over Dashboard variables). Every `family-passcode` build also compiles `apps/web/build/_worker.js` with the gate forced on, so a missing passcode returns `503` instead of opening up.
+   - **Cloudflare Pages Free plan:** under **Settings → Runtime** in the Cloudflare dashboard, set the Functions invocation limit to **Fail closed** so static family assets are never served ungated if the daily free quota runs out. If you ever deployed an earlier ungated URL, delete that deployment in the dashboard.
+3. For intake, bind an R2 bucket (`INTAKE_BUCKET`, recommended) or a KV namespace (`INTAKE_KV`) in `apps/web/wrangler.toml`.
+4. Export your `family-passcode` bundle to `apps/web/static/family/published-bundle.json` and copy any metadata-stripped `evidence/` directory beside it (`apps/web/static/family/evidence/`). Living relatives are named only if you've marked them as consenting.
+5. Build, scan (verifies the compiled gated `_worker.js`, 25 MiB per-file limit, CSP and orphan evidence) and deploy from `apps/web/`:
 
    ```bash
-   bun run build
-   bun run packages/verify/src/canary-scan.ts --dist=apps/web/build --allow-family-bundle
-   cd apps/web && wrangler pages deploy
+   bun run pages:deploy:family
    ```
 
 6. From the repo root, collect what relatives send in:
@@ -240,7 +239,7 @@ bun run packages/cli/src/cli.ts export \
 Paste this into Claude Code, Codex or Antigravity inside a cloned repo:
 
 ```text
-Read AGENTS.md, then install dependencies with `bun install --frozen-lockfile`, run `bun run verify:all` and `bun run build`, and confirm `bun run packages/verify/src/canary-scan.ts --dist=apps/web/build` passes. If I have a GEDCOM file in `.local-data/`, import it, run `audit` and `review-deceased`, export a `public-strict` preview to `.local-data/local-preview/published-bundle.json`, and start `bun run dev`. Never commit anything under `.local-data/`.
+Read AGENTS.md, then install dependencies with `bun install --frozen-lockfile`, run `bun run verify:all` (or `bun run verify:ts` if MoonBit is not installed), run `bun run build`, and confirm `bun run packages/verify/src/canary-scan.ts --dist=apps/web/build` passes. If I have a `.ged` GEDCOM file in `.local-data/`, import it and run `audit`. If `audit` exits 1, stop and report the errors instead of editing facts. Before running `review-deceased`, ask me for the `--reviewer` name (never invent one), then export a `public-strict` preview to `.local-data/local-preview/published-bundle.json` and start `bun run dev`. Never commit anything under `.local-data/`.
 ```
 
 </details>
@@ -259,7 +258,7 @@ A viewer can't fix a guess. The [Genealogy Research Playbook](docs/research-play
 | `packages/verify` | The oracle comparison, Spock lifecycle model and canary scanner |
 | `apps/web` | The Svelte 5 viewer, offline atlas and Cloudflare Functions |
 
-You'll need [Bun](https://bun.sh) 1.3+ and [MoonBit](https://www.moonbitlang.com). Run these before you commit:
+You'll need [Bun](https://bun.sh) 1.3+ (enough for `dev`, `build`, `test` and `verify:ts`) and [MoonBit](https://www.moonbitlang.com) (for `verify:moon`, `verify:oracle` and full `verify:all`). Run these before you commit:
 
 ```bash
 bun run verify:all

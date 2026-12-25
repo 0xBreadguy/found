@@ -1,7 +1,14 @@
-/** Scan built files for private strings, family-only bundles, source maps and a missing CSP. */
+/** Scan built files for private strings, family-only bundles, source maps, asset limits and CSP. */
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
+
+/** Cloudflare Pages rejects any single static asset over 25 MiB. */
+export const MAX_PAGES_ASSET_BYTES = 25 * 1024 * 1024;
+
+/** Marker compiled into `apps/web/build/_worker.js` when a build requires the passcode gate. */
+export const REQUIRED_GATE_MARKER = "__FOUND_REQUIRES_GATE_ACTIVE__";
 
 /** Planted in the canary archive. None may appear in anything published. */
 export const SENTINELS = {
@@ -14,6 +21,8 @@ export const SENTINELS = {
 } as const;
 
 const SSN = /(?<![\d-])\d{3}-\d{2}-\d{4}(?![\d-])/g;
+const SCRIPT_TAG = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+const DATA_BLOCK_TYPE = /\btype\s*=\s*["']?(?:application\/(?:ld\+)?json|importmap|speculationrules)\b/i;
 
 /** Lowercase letters and digits only, so slugs and reformatted numbers match. */
 function squash(text: string): string {
@@ -21,18 +30,51 @@ function squash(text: string): string {
 }
 
 /** Sentinels present in `text`, as written or reformatted, plus any SSN. */
-export function findPrivateStrings(text: string): string[] {
-  const squashed = squash(text);
+export function findPrivateStrings(text: string, options: { rawOnly?: boolean } = {}): string[] {
+  const squashed = options.rawOnly ? "" : squash(text);
   const found = Object.entries(SENTINELS)
-    .filter(([, value]) => text.includes(value) || squashed.includes(squash(value)))
+    .filter(([, value]) => text.includes(value) || (!options.rawOnly && squashed.includes(squash(value))))
     .map(([name]) => `sentinel ${name}`);
   // Report where, never what: a real SSN must not be copied into CI logs.
   for (const match of text.matchAll(SSN)) found.push(`SSN-shaped number at offset ${match.index}`);
   return found;
 }
 
+function isVerifiedBinaryAsset(bytes: Uint8Array): boolean {
+  if (bytes.length < 8) return false;
+  // JPEG
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true;
+  // PNG
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return true;
+  }
+  // WOFF2
+  if (bytes[0] === 0x77 && bytes[1] === 0x4f && bytes[2] === 0x46 && bytes[3] === 0x32) return true;
+  return false;
+}
+
+function inlineScriptHashes(html: string): string[] {
+  const hashes: string[] = [];
+  for (const match of html.matchAll(SCRIPT_TAG)) {
+    const attributes = match[1] ?? "";
+    const body = match[2] ?? "";
+    if (/\bsrc\s*=/i.test(attributes) || DATA_BLOCK_TYPE.test(attributes) || body.trim() === "") continue;
+    hashes.push(`'sha256-${createHash("sha256").update(body, "utf8").digest("base64")}'`);
+  }
+  return hashes;
+}
+
 /** Problems with the Content-Security-Policy in a Cloudflare `_headers` file. */
-export function checkHeaders(headers: string): string[] {
+export function checkHeaders(headers: string, requiredScriptHashes: readonly string[] = []): string[] {
   const policies: string[] = [];
   let path = "";
   for (const line of headers.split(/\r?\n/)) {
@@ -63,9 +105,26 @@ export function checkHeaders(headers: string): string[] {
     if (!fallback?.length) problems.push("Content-Security-Policy has no default-src");
     for (const name of ["default-src", "script-src"]) {
       const values = directives.get(name) ?? [];
-      if (values.includes("*")) problems.push(`Content-Security-Policy ${name} allows any origin`);
+      if (values.includes("*") || values.includes("http:") || values.includes("https:")) {
+        problems.push(`Content-Security-Policy ${name} allows any origin`);
+      }
       if (values.includes("'unsafe-eval'")) {
         problems.push(`Content-Security-Policy ${name} allows eval`);
+      }
+      if (values.includes("'unsafe-inline'")) {
+        problems.push(`Content-Security-Policy ${name} allows unsafe-inline`);
+      }
+    }
+    const connectValues = directives.get("connect-src") ?? [];
+    if (connectValues.includes("*") || connectValues.includes("http:") || connectValues.includes("https:")) {
+      problems.push("Content-Security-Policy connect-src allows any origin");
+    }
+    if (requiredScriptHashes.length > 0) {
+      const scriptSources = directives.get("script-src") ?? fallback ?? [];
+      for (const hash of requiredScriptHashes) {
+        if (!scriptSources.includes(hash)) {
+          problems.push(`Content-Security-Policy script-src is missing inline script hash ${hash} (run seal-csp)`);
+        }
       }
     }
     return problems;
@@ -93,7 +152,8 @@ export interface DistScanResult {
 
 /**
  * Check every file under `dir`. An empty or missing directory fails, and so does
- * a family-passcode bundle unless the command line says the deploy is gated.
+ * a family-passcode bundle unless the command line says the deploy is gated AND
+ * `_worker.js` carries the compiled gate-required marker.
  */
 export function scanDist(
   dir: string,
@@ -101,7 +161,12 @@ export function scanDist(
 ): DistScanResult {
   const problems: string[] = [];
   let files = 0;
-  let hasHeaders = false;
+  let headersText: string | null = null;
+  let workerText: string | null = null;
+  let hasFamilyBundle = false;
+  const htmlScriptHashes = new Set<string>();
+  const allShownFiles: string[] = [];
+  const bundleMediaByDir = new Map<string, { bundleFile: string; refs: Set<string> }>();
   let entries: string[];
   try {
     entries = readdirSync(dir, { recursive: true, encoding: "utf8" });
@@ -110,27 +175,85 @@ export function scanDist(
   }
   for (const name of entries) {
     const path = join(dir, name);
-    const shown = relative(dir, path);
+    const shown = relative(dir, path).replace(/\\/g, "/");
     try {
-      if (!statSync(path).isFile()) continue;
+      const stat = statSync(path);
+      if (!stat.isFile()) continue;
       files++;
-      const text = readContents(path).toString("utf8");
+      allShownFiles.push(shown);
       problems.push(...findPrivateStrings(shown).map((what) => `${shown}: name has ${what}`));
-      problems.push(...findPrivateStrings(text).map((what) => `${shown}: ${what}`));
-      if (!allowFamilyBundle && FAMILY_BUNDLE.test(text)) {
-        problems.push(`${shown}: family-passcode bundle (--allow-family-bundle is only for gated deploys)`);
+      if (stat.size > MAX_PAGES_ASSET_BYTES) {
+        problems.push(
+          `${shown}: exceeds Cloudflare Pages 25 MiB asset limit (${(stat.size / (1024 * 1024)).toFixed(1)} MiB)`
+        );
+        continue;
       }
       if (/\.map(\.gz|\.br)?$/i.test(shown)) problems.push(`${shown}: source map`);
+      const bytes = readContents(path);
+      if (!shown.endsWith(".gz") && !shown.endsWith(".br") && isVerifiedBinaryAsset(bytes)) {
+        // Scan binary media/fonts in latin1 without `squash()` so real EXIF/tEXt
+        // sentinels and SSNs are still caught without multi-second UTF-8/regex overhead.
+        const latin = bytes.toString("latin1");
+        problems.push(...findPrivateStrings(latin, { rawOnly: true }).map((what) => `${shown}: ${what}`));
+        continue;
+      }
+      const text = bytes.toString("utf8");
+      problems.push(...findPrivateStrings(text).map((what) => `${shown}: ${what}`));
+      if (FAMILY_BUNDLE.test(text)) {
+        hasFamilyBundle = true;
+        if (!allowFamilyBundle) {
+          problems.push(`${shown}: family-passcode bundle (--allow-family-bundle is only for gated deploys)`);
+        }
+      }
       if (/sourceMappingURL=data:/.test(text)) problems.push(`${shown}: inline source map`);
-      if (shown === "_headers") {
-        hasHeaders = true;
-        problems.push(...checkHeaders(text));
+      if (shown === "_headers") headersText = text;
+      if (shown === "_worker.js") workerText = text;
+      if (shown.endsWith(".html")) {
+        for (const hash of inlineScriptHashes(text)) htmlScriptHashes.add(hash);
+      }
+      if (shown === "published-bundle.json" || shown.endsWith("/published-bundle.json")) {
+        try {
+          const parsed = JSON.parse(text) as { kind?: unknown; media?: Array<{ src?: unknown }> };
+          if (parsed.kind === "published-bundle" && Array.isArray(parsed.media)) {
+            const bundleDir = dirname(shown) === "." ? "" : dirname(shown);
+            const refs = new Set<string>();
+            for (const m of parsed.media) {
+              if (typeof m?.src === "string") {
+                refs.add(m.src.replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, ""));
+              }
+            }
+            bundleMediaByDir.set(bundleDir, { bundleFile: shown, refs });
+          }
+        } catch {
+          // Non-bundle JSON or malformed JSON: handled by schema validation elsewhere.
+        }
       }
     } catch (error) {
       problems.push(`${shown}: cannot scan: ${String(error)}`);
     }
   }
+  for (const [bundleDir, { bundleFile, refs }] of bundleMediaByDir) {
+    const evPrefix = bundleDir ? `${bundleDir}/evidence/` : "evidence/";
+    for (const shown of allShownFiles) {
+      if (!shown.startsWith(evPrefix)) continue;
+      const relToBundle = bundleDir ? shown.slice(bundleDir.length + 1) : shown;
+      if (!refs.has(relToBundle)) {
+        problems.push(`${shown}: unreferenced evidence file (not referenced in ${bundleFile})`);
+      }
+    }
+  }
+  if (hasFamilyBundle && allowFamilyBundle) {
+    if (workerText === null || !workerText.includes(REQUIRED_GATE_MARKER)) {
+      problems.push(
+        `_worker.js: missing or ungated worker for family-passcode deploy (rebuild so build/_worker.js enforces the passcode gate)`
+      );
+    }
+  }
   if (files === 0) problems.push(`${dir} has no files to scan`);
-  if (!hasHeaders) problems.push("_headers is missing");
+  if (headersText === null) {
+    problems.push("_headers is missing");
+  } else {
+    problems.push(...checkHeaders(headersText, [...htmlScriptHashes].sort()));
+  }
   return { ok: problems.length === 0, files, problems };
 }

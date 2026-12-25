@@ -164,8 +164,12 @@ export function adaptGenealogySnapshot(input: GenealogySnapshotInput): PrivateAr
     // except displayName where canonical tickets take precedence over wave
     // manifests and placeholder labels never beat a resolved name.
     const node: Row = Object.create(null);
+    const isLivingValue = (value: unknown) => str(value).toLowerCase() === "living";
     const markedLiving = batch.some(
-      ({ entry }) => entry.status === "living" || entry.livingStatus === "living",
+      ({ entry }) =>
+        isLivingValue(entry.status) ||
+        isLivingValue(entry.livingStatus) ||
+        isLivingValue(entry.statusRecommendation),
     );
     const eventRows: Row[] = [],
       claims = new Set<string>(),

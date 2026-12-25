@@ -1,8 +1,12 @@
 # Cloudflare Pages project for the Found viewer + family intake functions.
 #
-#   bun run --filter @found/web build
-#   wrangler pages deploy            (run from apps/web)
+# Change `name` below to your own available Pages project name, create it once
+# (`cd apps/web && wrangler pages project create <your-project-name>`), then:
 #
+#   bun run pages:deploy          # public static mode
+#   bun run pages:deploy:family   # passcode-gated family mode
+#
+# For local `bun run pages:dev`, copy Pages variables to `apps/web/.dev.vars`.
 # With nothing below enabled the site is a fully static public/demo viewer:
 # no passcode gate and no intake.
 
