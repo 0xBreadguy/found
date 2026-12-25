@@ -1,0 +1,1234 @@
+<script lang="ts">
+	import { tick, untrack } from 'svelte';
+	import maplibregl from 'maplibre-gl';
+	import type { EpistemicGrade, PublicPerson } from '@found/core/schema';
+	import AtlasMapCanvas from '../AtlasMapCanvas.svelte';
+	import Icon from '../Icon.svelte';
+	import TierMark from '../TierMark.svelte';
+	import PersonLine from '../PersonLine.svelte';
+	import type { AtlasMapHandle, RankedCorridor } from '$lib/engine';
+	import { archiveStore } from '$lib/stores/archive.svelte';
+	import { ui } from '$lib/ui/ui.svelte';
+	import {
+		GRADE_ORDER,
+		GRADE_SHORT,
+		cleanName,
+		fmtCoord,
+		fmtInt,
+		precisionLabel,
+		rankJourneys,
+		shortName,
+		shortPlace,
+		yearOf
+	} from '$lib/ui/format';
+	import { personById } from '$lib/ui/research';
+	import { fadeIn, fadeOut, popIn, popOut, sheetIn, sheetOut } from '$lib/ui/motion';
+
+	const bundle = $derived(archiveStore.bundle!);
+	const sig = $derived(archiveStore.significanceHierarchy);
+	const place = $derived(archiveStore.selectedPlace);
+
+	let handle: AtlasMapHandle | null = $state(null);
+	let panelOpen = $state(!ui.isMobile);
+	let panelTab = $state<'corridors' | 'notable'>('corridors');
+	let activeCorridorId = $state<string | null>(null);
+	let pmtilesStatus = $state<string | null>(null);
+
+	const placesById = $derived(new Map(bundle.places.map((p) => [p.id, p])));
+	const mappedPlaces = $derived(bundle.places.filter((p) => typeof p.lat === 'number').length);
+
+	// --- Corridors ---
+
+	const journeys = $derived(rankJourneys(archiveStore.corridors));
+	const journeyList = $derived(journeys.slice(0, 16));
+	const activeCorridor = $derived(
+		activeCorridorId ? (archiveStore.corridors.find((c) => c.id === activeCorridorId) ?? null) : null
+	);
+
+	function sidePadding() {
+		return ui.isMobile
+			? { top: 90, bottom: 190, left: 40, right: 40 }
+			: { top: 110, bottom: 170, left: panelOpen ? 380 : 80, right: 400 };
+	}
+
+	async function flyCorridor(corridor: RankedCorridor) {
+		activeCorridorId = corridor.id;
+		archiveStore.selectPlace(null);
+		if (ui.isMobile) panelOpen = false;
+		await tick();
+		const bounds = new maplibregl.LngLatBounds();
+		bounds.extend(corridor.fromCoords);
+		bounds.extend(corridor.toCoords);
+		handle?.map.fitBounds(bounds, { padding: sidePadding(), maxZoom: 6.2, duration: 1100, essential: true });
+	}
+
+	$effect(() => {
+		const request = ui.corridorFocus;
+		if (!request || !handle) return;
+		untrack(() => {
+			const corridor = archiveStore.corridors.find((c) => c.id === request.corridorId);
+			if (corridor) void flyCorridor(corridor);
+		});
+	});
+
+	function selectPlace(placeId: string | null) {
+		activeCorridorId = null;
+		archiveStore.selectPlace(placeId);
+		if (placeId && ui.isMobile) panelOpen = false;
+	}
+
+	// --- Place detail ---
+
+	const placePeople = $derived.by(() => {
+		if (!place) return [];
+		const roles = new Map<string, Set<string>>();
+		const add = (personId: string, role: string) => {
+			const set = roles.get(personId);
+			if (set) set.add(role);
+			else roles.set(personId, new Set([role]));
+		};
+		for (const person of bundle.people) {
+			if (person.birthPlaceId === place.id) add(person.id, 'born');
+			if (person.deathPlaceId === place.id) add(person.id, 'died');
+			if (person.burialPlaceId === place.id) add(person.id, 'buried');
+		}
+		for (const event of bundle.events) {
+			if (event.placeId !== place.id) continue;
+			for (const personId of event.personIds) add(personId, 'recorded');
+		}
+		const rows: Array<{ person: PublicPerson; note: string; tier: number; year: number }> = [];
+		for (const [personId, set] of roles) {
+			const person = personById(personId);
+			if (!person) continue;
+			const named = [...set].filter((r) => r !== 'recorded');
+			rows.push({
+				person,
+				note: (named.length > 0 ? named : ['recorded']).join(' · ') + ' here',
+				tier: sig?.byPersonId.get(personId)?.tier ?? 5,
+				year: yearOf(person.birth) ?? yearOf(person.death) ?? 9999
+			});
+		}
+		return rows.sort((a, b) => a.tier - b.tier || a.year - b.year);
+	});
+
+	const placeCorridors = $derived(
+		place
+			? archiveStore.corridors
+					.filter((c) => c.fromPlaceId === place.id || c.toPlaceId === place.id)
+					.sort((a, b) => b.distanceKm - a.distanceKm)
+					.slice(0, 5)
+			: []
+	);
+
+	// --- Year scrubber ---
+
+	const extent = $derived(archiveStore.yearExtent);
+	const range = $derived<[number, number]>(archiveStore.yearRange ?? extent ?? [0, 0]);
+	const filtered = $derived(archiveStore.yearRange !== null);
+
+	const decadeBars = $derived.by(() => {
+		if (!extent) return [];
+		const start = Math.floor(extent[0] / 10) * 10;
+		const end = Math.floor(extent[1] / 10) * 10;
+		const counts = new Map<number, number>();
+		for (const event of bundle.events) {
+			const year = event.date?.sortYear;
+			if (year === undefined) continue;
+			const decade = Math.floor(year / 10) * 10;
+			counts.set(decade, (counts.get(decade) ?? 0) + 1);
+		}
+		const max = Math.max(1, ...counts.values());
+		const bars: Array<{ decade: number; h: number }> = [];
+		for (let d = start; d <= end; d += 10) bars.push({ decade: d, h: (counts.get(d) ?? 0) / max });
+		return bars;
+	});
+
+	let pendingRange: [number, number] | null = null;
+	let rangeFrame = 0;
+	function commitRange(next: [number, number]) {
+		pendingRange = next;
+		if (rangeFrame) return;
+		rangeFrame = requestAnimationFrame(() => {
+			rangeFrame = 0;
+			if (!pendingRange || !extent) return;
+			const [lo, hi] = pendingRange;
+			archiveStore.setYearRange(lo <= extent[0] && hi >= extent[1] ? null : [lo, hi]);
+		});
+	}
+	function onLow(value: number) {
+		commitRange([Math.min(value, range[1] - 10), range[1]]);
+	}
+	function onHigh(value: number) {
+		commitRange([range[0], Math.max(value, range[0] + 10)]);
+	}
+	const pct = (year: number) =>
+		extent ? ((year - extent[0]) / Math.max(1, extent[1] - extent[0])) * 100 : 0;
+
+	// --- Notable-place markers (the significance hierarchy, on the map) ---
+
+	interface NotablePlace {
+		placeId: string;
+		lng: number;
+		lat: number;
+		tier: 1 | 2;
+		score: number;
+		people: PublicPerson[];
+		label: string;
+		placeName: string;
+	}
+
+	const notablePlaces = $derived.by<NotablePlace[]>(() => {
+		const groups = new Map<string, NotablePlace>();
+		const nodes = [...(sig?.byTier.tier1 ?? []), ...(sig?.byTier.tier2 ?? [])];
+		for (const node of nodes) {
+			const placeId = node.person.birthPlaceId ?? node.person.deathPlaceId;
+			const where = placeId ? placesById.get(placeId) : undefined;
+			if (!where || typeof where.lat !== 'number' || typeof where.lng !== 'number') continue;
+			const tier = node.tier as 1 | 2;
+			const existing = groups.get(where.id);
+			if (existing) {
+				existing.people.push(node.person);
+				if (tier < existing.tier) existing.tier = tier;
+				existing.score = Math.max(existing.score, node.score);
+			} else {
+				groups.set(where.id, {
+					placeId: where.id,
+					lng: where.lng,
+					lat: where.lat,
+					tier,
+					score: node.score,
+					people: [node.person],
+					label: '',
+					placeName: shortPlace(where.canonicalName, 2)
+				});
+			}
+		}
+		const list = [...groups.values()].sort((a, b) => a.tier - b.tier || b.score - a.score);
+		for (const item of list) {
+			const first = shortName(item.people[0]!.displayName, 22);
+			item.label = item.people.length > 1 ? `${first} +${item.people.length - 1}` : first;
+		}
+		return list;
+	});
+
+	$effect(() => {
+		const map = handle?.map;
+		const items = notablePlaces;
+		if (!map) return;
+
+		const pins: Array<{ marker: maplibregl.Marker; el: HTMLButtonElement; item: NotablePlace }> = [];
+		for (const item of items) {
+			const el = document.createElement('button');
+			el.type = 'button';
+			el.className = `atlas-pin atlas-pin--${item.tier}`;
+			el.setAttribute(
+				'aria-label',
+				`${item.people.map((p) => cleanName(p.displayName)).join(', ')} — ${item.placeName}`
+			);
+			const glyph = document.createElement('span');
+			glyph.className = 'atlas-pin-glyph';
+			const label = document.createElement('span');
+			label.className = 'atlas-pin-label';
+			label.textContent = item.label;
+			el.append(glyph, label);
+			el.addEventListener('click', (event) => {
+				event.stopPropagation();
+				selectPlace(item.placeId);
+				ui.openPerson(item.people[0]!.id);
+			});
+			const marker = new maplibregl.Marker({ element: el, anchor: 'left', offset: [-7, 0] })
+				.setLngLat([item.lng, item.lat])
+				.addTo(map);
+			pins.push({ marker, el, item });
+		}
+
+		// Label de-cluttering: tier I always wins, tier II labels appear once the
+		// reader has zoomed in, and nothing overlaps a higher-priority label.
+		let frame = 0;
+		const declutter = () => {
+			frame = 0;
+			const zoom = map.getZoom();
+			const placed: DOMRect[] = [];
+			for (const pin of pins) {
+				const wantsLabel = pin.item.tier === 1 || zoom >= 4.2;
+				if (!wantsLabel || pin.el.style.opacity === '0') {
+					pin.el.classList.add('quiet');
+					continue;
+				}
+				pin.el.classList.remove('quiet');
+				const rect = pin.el.getBoundingClientRect();
+				const clash = placed.some(
+					(r) => rect.left < r.right + 6 && rect.right > r.left - 6 && rect.top < r.bottom + 2 && rect.bottom > r.top - 2
+				);
+				if (clash) pin.el.classList.add('quiet');
+				else placed.push(rect);
+			}
+		};
+		const schedule = () => {
+			if (!frame) frame = requestAnimationFrame(declutter);
+		};
+		map.on('move', schedule);
+		map.on('load', schedule);
+		schedule();
+
+		return () => {
+			if (frame) cancelAnimationFrame(frame);
+			map.off('move', schedule);
+			map.off('load', schedule);
+			for (const pin of pins) pin.marker.remove();
+		};
+	});
+
+	// --- Misc controls ---
+
+	function flyToNotable(item: NotablePlace) {
+		selectPlace(item.placeId);
+	}
+
+	async function onPmtiles(event: Event) {
+		const input = event.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		if (!file || !handle) return;
+		try {
+			const result = await handle.loadLocalPmtiles(file);
+			pmtilesStatus = result.name;
+		} catch (err) {
+			pmtilesStatus = err instanceof Error ? err.message : 'Could not read that file';
+		}
+		input.value = '';
+	}
+
+	function setGrade(grade: EpistemicGrade | null) {
+		archiveStore.setEpistemicFilter(grade);
+	}
+</script>
+
+<div class="atlas view-in">
+	<div class="canvas">
+		<AtlasMapCanvas
+			{bundle}
+			theme={archiveStore.mapTheme}
+			projection={archiveStore.mapProjection}
+			focusPlace={archiveStore.selectedPlace}
+			filters={{
+				yearRange: archiveStore.yearRange,
+				branch: archiveStore.branchFilter,
+				epistemic: archiveStore.epistemicFilter,
+				selectedPersonId: archiveStore.selectedPersonId,
+				selectedPlaceId: archiveStore.selectedPlaceId
+			}}
+			onPlaceSelect={(id) => selectPlace(id)}
+			onCorridorSelect={(id) => {
+				const corridor = archiveStore.corridors.find((c) => c.id === id);
+				if (corridor) void flyCorridor(corridor);
+			}}
+			onHandleReady={(h) => {
+				handle = h;
+				archiveStore.registerMapHandle(h);
+			}}
+		/>
+	</div>
+
+	<!-- Research HUD: left panel -->
+	{#if panelOpen && !ui.isMobile}
+		<aside class="panel float" aria-label="Atlas research panel" in:fadeIn={{ duration: 200 }} out:fadeOut>
+			{@render panelBody()}
+		</aside>
+	{/if}
+
+	<!-- Top-right camera controls -->
+	<div class="controls">
+		<button
+			type="button"
+			class={['btn float-btn panel-toggle', panelOpen && 'on']}
+			aria-pressed={panelOpen}
+			onclick={() => (panelOpen = !panelOpen)}
+		>
+			<Icon name="layers" size={15} />
+			<span>Research</span>
+		</button>
+		<div class="seg" role="group" aria-label="Map projection">
+			<button type="button" aria-pressed={archiveStore.mapProjection === 'globe'} onclick={() => archiveStore.setMapProjection('globe')}>
+				<Icon name="globe" size={14} /> Globe
+			</button>
+			<button type="button" aria-pressed={archiveStore.mapProjection === 'mercator'} onclick={() => archiveStore.setMapProjection('mercator')}>
+				<Icon name="flat" size={14} /> Flat
+			</button>
+		</div>
+		<div class="cam float">
+			<button type="button" class="icon-btn" aria-label="Zoom in" onclick={() => handle?.map.zoomIn()}><Icon name="plus" size={15} /></button>
+			<button type="button" class="icon-btn" aria-label="Zoom out" onclick={() => handle?.map.zoomOut()}><Icon name="minus" size={15} /></button>
+			<button type="button" class="icon-btn" title="Fit all migration corridors" aria-label="Fit all migration corridors" onclick={() => handle?.fitToCorridors(ui.isMobile ? 40 : 120)}><Icon name="fit" size={15} /></button>
+			<button type="button" class="icon-btn" title="Reset the view" aria-label="Reset the view" onclick={() => { activeCorridorId = null; archiveStore.selectPlace(null); handle?.resetView(); }}><Icon name="compass" size={15} /></button>
+		</div>
+	</div>
+
+	<!-- Place / corridor detail -->
+	{#if place}
+		<aside
+			class="detail float scroll-y"
+			aria-label="Place detail"
+			in:popIn={{ y: 8, origin: 'top right' }}
+			out:popOut={{ origin: 'top right' }}
+		>
+			<div class="detail-head">
+				<p class="kicker"><Icon name="pin" size={11} /> {place.country}</p>
+				<button type="button" class="icon-btn" aria-label="Close place detail" onclick={() => selectPlace(null)}><Icon name="close" size={15} /></button>
+			</div>
+			<h2 class="detail-title display">{shortPlace(place.canonicalName, 3)}</h2>
+			<dl class="detail-facts">
+				{#if typeof place.lat === 'number' && typeof place.lng === 'number'}
+					<div><dt>Coordinates</dt><dd class="num">{fmtCoord(place.lat, place.lng)}</dd></div>
+				{/if}
+				<div>
+					<dt>Precision</dt>
+					<dd class="num">
+						<span class="halo-key" data-precision={place.precision}></span>{precisionLabel(place)}
+					</dd>
+				</div>
+				{#if place.historicalNames && place.historicalNames.length > 0}
+					<div><dt>Also known as</dt><dd>{place.historicalNames.join(' · ')}</dd></div>
+				{/if}
+			</dl>
+
+			{#if placePeople.length > 0}
+				<p class="kicker detail-sub">People recorded here <span class="num">{placePeople.length}</span></p>
+				<div class="detail-list">
+					{#each placePeople.slice(0, 40) as row (row.person.id)}
+						<PersonLine
+							person={row.person}
+							note={row.note}
+							active={archiveStore.selectedPersonId === row.person.id}
+							onpick={(id) => ui.openPerson(id)}
+						/>
+					{/each}
+				</div>
+			{/if}
+
+			{#if placeCorridors.length > 0}
+				<p class="kicker detail-sub">Corridors through here</p>
+				{#each placeCorridors as c (c.id)}
+					<button type="button" class="mini-corridor" onclick={() => flyCorridor(c)}>
+						<span class="truncate">{shortPlace(c.fromLabel, 1)}</span>
+						<Icon name="arrow-right" size={12} />
+						<span class="truncate">{shortPlace(c.toLabel, 1)}</span>
+						<span class="num">{fmtInt(c.distanceKm)} km</span>
+					</button>
+				{/each}
+			{/if}
+		</aside>
+	{:else if activeCorridor}
+		<aside
+			class="detail float scroll-y"
+			aria-label="Corridor detail"
+			in:popIn={{ y: 8, origin: 'top right' }}
+			out:popOut={{ origin: 'top right' }}
+		>
+			<div class="detail-head">
+				<p class="kicker">
+					<Icon name="route" size={11} />
+					Corridor{#if activeCorridor.isTransatlantic}&ensp;<span class="accent">· Atlantic crossing</span>{/if}
+				</p>
+				<button type="button" class="icon-btn" aria-label="Close corridor detail" onclick={() => (activeCorridorId = null)}><Icon name="close" size={15} /></button>
+			</div>
+			<h2 class="detail-title display corridor-title">
+				<button type="button" onclick={() => selectPlace(activeCorridor.fromPlaceId)}>{shortPlace(activeCorridor.fromLabel, 2)}</button>
+				<span class="to"><Icon name="arrow-down" size={15} /></span>
+				<button type="button" onclick={() => selectPlace(activeCorridor.toPlaceId)}>{shortPlace(activeCorridor.toLabel, 2)}</button>
+			</h2>
+			<dl class="detail-facts">
+				<div><dt>Distance</dt><dd class="num">{fmtInt(activeCorridor.distanceKm)} km great-circle</dd></div>
+				<div><dt>Years</dt><dd class="num">{activeCorridor.spanLabel}</dd></div>
+				<div><dt>Route</dt><dd>{activeCorridor.fromCountry} → {activeCorridor.toCountry}</dd></div>
+			</dl>
+			<p class="kicker detail-sub">Who made the journey <span class="num">{activeCorridor.people.length}</span></p>
+			<div class="detail-list">
+				{#each activeCorridor.people as traveller (traveller.id)}
+					{const person = $derived(personById(traveller.id))}
+					{#if person}
+						<PersonLine {person} active={archiveStore.selectedPersonId === person.id} onpick={(id) => ui.openPerson(id)} />
+					{/if}
+				{/each}
+			</div>
+		</aside>
+	{/if}
+
+	<!-- Year scrubber -->
+	{#if extent}
+		<div class={['scrubber float', filtered && 'filtered']}>
+			<div class="scrub-head">
+				<span class="kicker">Years</span>
+				<span class="num scrub-range">{range[0]}<span class="dash">—</span>{range[1]}</span>
+				{#if filtered}
+					<button type="button" class="btn btn--sm btn--ghost scrub-reset" onclick={() => archiveStore.setYearRange(null)}>
+						All years
+					</button>
+				{:else}
+					<span class="scrub-note">{fmtInt(bundle.stats.eventCount)} events · drag to filter</span>
+				{/if}
+			</div>
+			<div class="scrub-body">
+				<div class="scrub-bars" aria-hidden="true">
+					{#each decadeBars as bar (bar.decade)}
+						<i
+							class={[bar.decade + 9 >= range[0] && bar.decade <= range[1] && 'in']}
+							style:height="{Math.max(4, bar.h * 100)}%"
+						></i>
+					{/each}
+				</div>
+				<div class="scrub-track" aria-hidden="true">
+					<span style:left="{pct(range[0])}%" style:right="{100 - pct(range[1])}%"></span>
+				</div>
+				<input
+					class="scrub-input"
+					type="range"
+					aria-label="Earliest year"
+					min={extent[0]}
+					max={extent[1]}
+					step="5"
+					value={range[0]}
+					oninput={(e) => onLow(Number(e.currentTarget.value))}
+				/>
+				<input
+					class="scrub-input"
+					type="range"
+					aria-label="Latest year"
+					min={extent[0]}
+					max={extent[1]}
+					step="5"
+					value={range[1]}
+					oninput={(e) => onHigh(Number(e.currentTarget.value))}
+				/>
+			</div>
+			<div class="scrub-axis num" aria-hidden="true">
+				<span>{extent[0]}</span>
+				{#each [1600, 1700, 1800, 1900, 2000].filter((y) => pct(y) > 12 && pct(y) < 88) as year (year)}
+					<span class="scrub-tick" style:left="{pct(year)}%">{year}</span>
+				{/each}
+				<span>{extent[1]}</span>
+			</div>
+		</div>
+	{/if}
+</div>
+
+{#snippet panelBody()}
+	<div class="panel-head">
+		<p class="kicker">Atlas</p>
+		<p class="panel-stats num">
+			{fmtInt(mappedPlaces)} places · {fmtInt(archiveStore.corridors.length)} corridors
+		</p>
+	</div>
+
+	<div class="panel-section">
+		<p class="panel-label">Evidence grade</p>
+		<div class="chips">
+			<button type="button" class="chip" aria-pressed={archiveStore.epistemicFilter === null} onclick={() => setGrade(null)}>All</button>
+			{#each GRADE_ORDER as grade (grade)}
+				<button
+					type="button"
+					class="chip"
+					aria-pressed={archiveStore.epistemicFilter === grade}
+					onclick={() => setGrade(archiveStore.epistemicFilter === grade ? null : grade)}
+				>
+					{GRADE_SHORT[grade]}
+				</button>
+			{/each}
+		</div>
+		{#if archiveStore.availableBranches.length > 0}
+			<label class="field branch-field">
+				<span class="panel-label">Branch</span>
+				<select
+					class="select"
+					value={archiveStore.branchFilter ?? ''}
+					onchange={(e) => archiveStore.setBranchFilter(e.currentTarget.value || null)}
+				>
+					<option value="">All branches</option>
+					{#each archiveStore.availableBranches as branch (branch)}
+						<option value={branch}>{branch}</option>
+					{/each}
+				</select>
+			</label>
+		{/if}
+	</div>
+
+	<div class="seg panel-tabs" role="tablist">
+		<button type="button" role="tab" aria-selected={panelTab === 'corridors'} onclick={() => (panelTab = 'corridors')}>
+			Corridors <span class="num">{journeys.length}</span>
+		</button>
+		<button type="button" role="tab" aria-selected={panelTab === 'notable'} onclick={() => (panelTab = 'notable')}>
+			Notable places <span class="num">{notablePlaces.length}</span>
+		</button>
+	</div>
+
+	<div class="panel-list scroll-y">
+		{#if panelTab === 'corridors'}
+			{#each journeyList as c, i (c.id)}
+				<button type="button" class={['corridor', activeCorridorId === c.id && 'active']} onclick={() => flyCorridor(c)}>
+					<span class="num corridor-n">{String(i + 1).padStart(2, '0')}</span>
+					<span class="corridor-body">
+						<span class="corridor-route">
+							<span class="truncate">{shortPlace(c.fromLabel, 1)}</span>
+							<Icon name="arrow-right" size={12} />
+							<span class="truncate">{shortPlace(c.toLabel, 1)}</span>
+						</span>
+						<span class="num corridor-meta">
+							{c.count} {c.count === 1 ? 'person' : 'people'} · {c.spanLabel}
+						</span>
+					</span>
+					<span class="corridor-km num">
+						{fmtInt(c.distanceKm)} km
+						{#if c.isTransatlantic}<span class="atlantic">Atlantic</span>{/if}
+					</span>
+				</button>
+			{:else}
+				<p class="panel-empty">No long-range corridors match the current filters.</p>
+			{/each}
+		{:else}
+			{#each notablePlaces.slice(0, 30) as item (item.placeId)}
+				<button
+					type="button"
+					class={['corridor', archiveStore.selectedPlaceId === item.placeId && 'active']}
+					onclick={() => flyToNotable(item)}
+				>
+					<span class="corridor-n"><TierMark tier={item.tier} size={10} /></span>
+					<span class="corridor-body">
+						<span class={['corridor-route', item.tier === 1 && 'serif notable-name']}>
+							<span class="truncate">{item.people.map((p) => cleanName(p.displayName)).join(', ')}</span>
+						</span>
+						<span class="corridor-meta truncate">{item.placeName}</span>
+					</span>
+				</button>
+			{:else}
+				<p class="panel-empty">No tier I or II figures have a mapped birthplace.</p>
+			{/each}
+		{/if}
+	</div>
+
+	<div class="panel-foot">
+		<p class="key-row"><span class="key-arc"></span> Arc runs from origin (faint) to destination (rubric)</p>
+		<p class="key-row"><span class="key-halo"></span> Dashed halo = how precisely the place is known</p>
+		<label class="pmtiles">
+			<Icon name="layers" size={13} />
+			<span class="truncate">{pmtilesStatus ?? 'Add a local .pmtiles basemap'}</span>
+			<input type="file" accept=".pmtiles" class="sr-only" onchange={onPmtiles} />
+		</label>
+	</div>
+{/snippet}
+
+{#if panelOpen && ui.isMobile}
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div class="sheet-scrim" onclick={() => (panelOpen = false)} in:fadeIn out:fadeOut></div>
+	<div class="panel-sheet" role="dialog" aria-label="Atlas research panel" in:sheetIn out:sheetOut>
+		<div class="sheet-grabber" aria-hidden="true"></div>
+		{@render panelBody()}
+	</div>
+{/if}
+
+<style>
+	.atlas {
+		position: relative;
+		height: 100%;
+		overflow: hidden;
+		background: var(--paper);
+	}
+	.canvas {
+		position: absolute;
+		inset: 0;
+	}
+	.canvas :global(.atlas-map-canvas) {
+		min-height: 0;
+	}
+
+	/* --- Left research panel --- */
+	.panel {
+		position: absolute;
+		top: 14px;
+		left: 14px;
+		bottom: 14px;
+		z-index: 6;
+		display: flex;
+		flex-direction: column;
+		width: 324px;
+		height: fit-content;
+		max-height: calc(100% - 28px);
+		padding: 14px 14px 10px;
+	}
+	.panel-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 10px;
+		padding-bottom: 10px;
+		border-bottom: 1px solid var(--ink);
+	}
+	.panel-stats {
+		font-size: 11px;
+		color: var(--ink-2);
+	}
+	.panel-section {
+		padding: 12px 0;
+	}
+	.panel-label {
+		margin-bottom: 7px;
+		font-size: 12px;
+		font-weight: 500;
+		color: var(--ink-3);
+	}
+	.chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 5px;
+	}
+	.branch-field {
+		margin-top: 12px;
+	}
+	.panel-tabs {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		flex: none;
+	}
+	.panel-tabs .num {
+		font-size: 10.5px;
+		opacity: 0.65;
+	}
+	.panel-list {
+		flex: 1;
+		min-height: 80px;
+		margin: 6px -6px 0;
+		padding: 0 6px;
+	}
+	.corridor {
+		display: grid;
+		grid-template-columns: 20px minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 8px;
+		width: 100%;
+		min-height: 46px;
+		padding: 7px 6px;
+		margin: 0 -6px;
+		width: calc(100% + 12px);
+		border-bottom: 1px solid var(--line);
+		border-radius: 0;
+		text-align: left;
+		transition: background-color 120ms ease-out;
+	}
+	.corridor.active {
+		background: var(--accent-soft);
+	}
+	.corridor-n {
+		display: grid;
+		place-items: center;
+		font-size: 10.5px;
+		color: var(--ink-3);
+	}
+	.corridor-body {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 0;
+	}
+	.corridor-route {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+		font-size: 13px;
+		font-weight: 500;
+	}
+	.corridor-route :global(svg) {
+		color: var(--ink-3);
+	}
+	.notable-name {
+		font-size: 15.5px;
+		font-weight: 450;
+	}
+	.corridor-meta {
+		font-size: 10.5px;
+		color: var(--ink-3);
+	}
+	.corridor-km {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
+		gap: 2px;
+		font-size: 11px;
+		white-space: nowrap;
+	}
+	.atlantic {
+		font-size: 9px;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--accent);
+	}
+	.panel-empty {
+		padding: 16px 0;
+		font-size: 13px;
+		color: var(--ink-3);
+	}
+	.panel-foot {
+		flex: none;
+		padding-top: 10px;
+		border-top: 1px solid var(--line);
+	}
+	.key-row {
+		display: flex;
+		align-items: center;
+		gap: 9px;
+		font-size: 11.5px;
+		line-height: 1.7;
+		color: var(--ink-3);
+	}
+	.key-arc {
+		flex: none;
+		width: 22px;
+		height: 2px;
+		background: linear-gradient(90deg, var(--line-strong), var(--accent));
+	}
+	.key-halo {
+		flex: none;
+		width: 12px;
+		height: 12px;
+		margin: 0 5px;
+		border: 1px dashed var(--ink-3);
+		border-radius: 50%;
+		background: var(--hover);
+	}
+	.pmtiles {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-height: 32px;
+		margin-top: 4px;
+		font-size: 11.5px;
+		color: var(--ink-2);
+		cursor: pointer;
+	}
+	.pmtiles:focus-within {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+	}
+
+	/* --- Top-right controls --- */
+	.controls {
+		position: absolute;
+		top: 14px;
+		right: 14px;
+		z-index: 6;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.controls .seg {
+		box-shadow: var(--shadow-float);
+		border-color: transparent;
+	}
+	.float-btn {
+		background: var(--surface);
+		border-color: transparent;
+		box-shadow: var(--shadow-float);
+	}
+	.float-btn.on {
+		background: var(--ink);
+		color: var(--paper);
+	}
+	.cam {
+		display: flex;
+		padding: 3px;
+		border-radius: var(--r-md);
+	}
+	.cam .icon-btn {
+		width: 28px;
+		height: 28px;
+		border-radius: 3px;
+	}
+
+	/* --- Detail card --- */
+	.detail {
+		position: absolute;
+		top: 62px;
+		right: 14px;
+		z-index: 7;
+		width: 348px;
+		max-height: calc(100% - 200px);
+		padding: 12px 16px 14px;
+	}
+	.detail-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		margin-right: -8px;
+	}
+	.detail-head .kicker {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+	}
+	.detail-title {
+		margin-top: 2px;
+		font-size: 27px;
+		line-height: 1.08;
+	}
+	.corridor-title {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 2px;
+		font-size: 23px;
+	}
+	.corridor-title button {
+		text-align: left;
+		text-decoration: underline;
+		text-decoration-color: var(--line-strong);
+		text-decoration-thickness: 1px;
+		text-underline-offset: 4px;
+	}
+	.corridor-title .to {
+		color: var(--accent);
+		padding: 2px 0;
+	}
+	.detail-facts {
+		margin-top: 12px;
+	}
+	.detail-facts > div {
+		display: grid;
+		grid-template-columns: 96px minmax(0, 1fr);
+		gap: 10px;
+		padding: 6px 0;
+		border-top: 1px solid var(--line);
+		font-size: 12.5px;
+	}
+	.detail-facts dt {
+		color: var(--ink-3);
+	}
+	.detail-facts .num {
+		font-size: 11.5px;
+		white-space: pre-wrap;
+	}
+	.halo-key {
+		display: inline-block;
+		width: 9px;
+		height: 9px;
+		margin-right: 7px;
+		border: 1px dashed var(--ink-2);
+		border-radius: 50%;
+		vertical-align: -1px;
+	}
+	.halo-key[data-precision='exact'],
+	.halo-key[data-precision='city'] {
+		border-style: solid;
+	}
+	.detail-sub {
+		display: flex;
+		gap: 8px;
+		margin-top: 16px;
+		padding-bottom: 6px;
+		border-bottom: 1px solid var(--line);
+	}
+	.detail-list {
+		padding-top: 2px;
+	}
+	.mini-corridor {
+		display: grid;
+		grid-template-columns: minmax(0, auto) 12px minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 7px;
+		width: 100%;
+		min-height: 40px;
+		border-bottom: 1px solid var(--line);
+		font-size: 12.5px;
+		text-align: left;
+	}
+	.mini-corridor .num {
+		font-size: 10.5px;
+		color: var(--ink-3);
+	}
+	.mini-corridor :global(svg) {
+		color: var(--ink-3);
+	}
+
+	/* --- Year scrubber --- */
+	.scrubber {
+		position: absolute;
+		left: 50%;
+		bottom: 14px;
+		z-index: 5;
+		width: min(700px, calc(100% - 28px));
+		padding: 10px 16px 8px;
+		translate: -50% 0;
+	}
+	.scrub-head {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		min-height: 28px;
+	}
+	.scrub-range {
+		font-size: 15px;
+		letter-spacing: -0.01em;
+	}
+	.dash {
+		margin: 0 5px;
+		color: var(--ink-3);
+	}
+	.filtered .scrub-range {
+		color: var(--accent);
+	}
+	.scrub-note {
+		margin-left: auto;
+		font-size: 11.5px;
+		color: var(--ink-3);
+	}
+	.scrub-reset {
+		margin-left: auto;
+		margin-right: -9px;
+	}
+	.scrub-body {
+		position: relative;
+		height: 44px;
+		margin: 0 8px;
+	}
+	.scrub-bars {
+		position: absolute;
+		inset: 0 0 12px;
+		display: flex;
+		align-items: flex-end;
+		gap: 1px;
+	}
+	.scrub-bars i {
+		flex: 1;
+		min-width: 0;
+		background: var(--line-strong);
+		transition: background-color 120ms ease-out;
+	}
+	.scrub-bars i.in {
+		background: var(--ink);
+	}
+	.scrub-track {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 11px;
+		height: 1px;
+		background: var(--line-strong);
+	}
+	.scrub-track span {
+		position: absolute;
+		top: -0.5px;
+		height: 2px;
+		background: var(--accent);
+	}
+	.scrub-input {
+		position: absolute;
+		left: -8px;
+		right: -8px;
+		bottom: 0;
+		width: calc(100% + 16px);
+		height: 24px;
+		margin: 0;
+		background: transparent;
+		appearance: none;
+		-webkit-appearance: none;
+		pointer-events: none;
+	}
+	.scrub-input::-webkit-slider-runnable-track {
+		height: 24px;
+		background: transparent;
+	}
+	.scrub-input::-moz-range-track {
+		height: 24px;
+		background: transparent;
+	}
+	.scrub-input::-webkit-slider-thumb {
+		-webkit-appearance: none;
+		width: 16px;
+		height: 16px;
+		margin-top: 4px;
+		border: 1.5px solid var(--accent);
+		border-radius: 50%;
+		background: var(--surface);
+		cursor: ew-resize;
+		pointer-events: auto;
+		transition: scale 150ms ease-out;
+	}
+	.scrub-input::-moz-range-thumb {
+		width: 13px;
+		height: 13px;
+		border: 1.5px solid var(--accent);
+		border-radius: 50%;
+		background: var(--surface);
+		cursor: ew-resize;
+		pointer-events: auto;
+	}
+	.scrub-input:active::-webkit-slider-thumb {
+		scale: 1.15;
+	}
+	.scrub-input:focus-visible {
+		outline: none;
+	}
+	.scrub-input:focus-visible::-webkit-slider-thumb {
+		box-shadow: 0 0 0 3px var(--accent-soft);
+	}
+	.scrub-axis {
+		position: relative;
+		display: flex;
+		justify-content: space-between;
+		margin: 0 8px;
+		font-size: 9.5px;
+		color: var(--ink-3);
+	}
+	.scrub-tick {
+		position: absolute;
+		translate: -50% 0;
+	}
+
+	/* --- Notable-place pins (created imperatively, so styled globally) --- */
+	.atlas :global(.atlas-pin) {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		height: 24px;
+		padding: 0;
+		border: 0;
+		background: none;
+		cursor: pointer;
+		color: var(--accent);
+		transition: opacity 200ms ease-out;
+	}
+	.atlas :global(.atlas-pin-glyph) {
+		flex: none;
+		width: 10px;
+		height: 10px;
+		margin: 0 2px;
+		rotate: 45deg;
+		background: var(--accent);
+		box-shadow: 0 0 0 2px var(--paper);
+	}
+	.atlas :global(.atlas-pin--2 .atlas-pin-glyph) {
+		width: 8px;
+		height: 8px;
+		margin: 0 3px;
+		background: var(--paper);
+		box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 1.5px var(--paper);
+	}
+	.atlas :global(.atlas-pin-label) {
+		padding: 2px 7px 2px 6px;
+		border-radius: var(--r-xs);
+		background: color-mix(in oklch, var(--paper) 90%, transparent);
+		box-shadow: 0 0 0 1px var(--accent-line);
+		font-family: var(--font-serif);
+		font-size: 14px;
+		font-weight: 500;
+		line-height: 1.25;
+		letter-spacing: -0.005em;
+		white-space: nowrap;
+		color: var(--ink);
+	}
+	.atlas :global(.atlas-pin--2 .atlas-pin-label) {
+		font-family: var(--font-sans);
+		font-size: 11.5px;
+		box-shadow: 0 0 0 1px var(--line);
+	}
+	.atlas :global(.atlas-pin.quiet .atlas-pin-label) {
+		display: none;
+	}
+
+	.sheet-scrim {
+		position: fixed;
+		inset: 0;
+		z-index: 50;
+		background: var(--scrim);
+	}
+	.panel-sheet {
+		position: fixed;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 51;
+		display: flex;
+		flex-direction: column;
+		max-height: 78dvh;
+		padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+		border-radius: 14px 14px 0 0;
+		background: var(--surface);
+		box-shadow: var(--shadow-modal);
+		overscroll-behavior: contain;
+	}
+	.sheet-grabber {
+		flex: none;
+		width: 36px;
+		height: 4px;
+		margin: 0 auto 12px;
+		border-radius: 2px;
+		background: var(--line-strong);
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.corridor:hover,
+		.mini-corridor:hover {
+			background: var(--hover);
+		}
+		.corridor.active:hover {
+			background: var(--accent-soft);
+		}
+		.corridor-title button:hover {
+			text-decoration-color: var(--ink);
+		}
+		.float-btn:not(.on):hover {
+			background: color-mix(in oklch, var(--surface) 94%, var(--ink));
+		}
+	}
+
+	@media (min-width: 900px) {
+		.panel-toggle span {
+			display: inline;
+		}
+	}
+
+	@media (max-width: 899px) {
+		.controls {
+			top: 10px;
+			left: 10px;
+			right: 10px;
+			justify-content: space-between;
+		}
+		.cam {
+			display: none;
+		}
+		.detail {
+			top: auto;
+			left: 8px;
+			right: 8px;
+			bottom: 8px;
+			width: auto;
+			max-height: 52%;
+			z-index: 8;
+		}
+		.detail-title {
+			font-size: 23px;
+		}
+		.scrubber {
+			bottom: 8px;
+			width: calc(100% - 16px);
+			padding: 8px 12px 6px;
+		}
+		.scrub-note {
+			display: none;
+		}
+		.scrub-input::-webkit-slider-thumb {
+			width: 24px;
+			height: 24px;
+			margin-top: 0;
+		}
+		.scrub-input,
+		.scrub-input::-webkit-slider-runnable-track {
+			height: 28px;
+		}
+		.scrub-body {
+			height: 48px;
+		}
+		.panel-sheet .panel-list {
+			min-height: 180px;
+		}
+	}
+</style>
