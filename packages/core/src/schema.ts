@@ -138,6 +138,7 @@ export interface PrivateEvent {
   placeId?: string;
   placeLabel?: string;
   privateDescription?: string;
+  privateOnly?: boolean;
   reviewedDescription?: ReviewedText;
   epistemic: EpistemicGrade;
   sourceIds?: string[];
@@ -286,6 +287,7 @@ export interface PrivatePerson {
   nameVariants?: string[];
   sex?: "M" | "F" | "U";
   livingStatus: LivingStatus;
+  restriction?: "CONFIDENTIAL" | "PRIVACY";
   consentedForFamilyView?: boolean;
   birth?: FuzzyDate;
   birthPlaceId?: string;

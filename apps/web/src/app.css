@@ -2,8 +2,10 @@
  * Found — "Elegant Research" design system.
  *
  * Two visual channels carry the whole archive:
- *   INK    = how sure we are   (confidence: line weight, bar count, ink density)
- *   RUBRIC = how notable it is (significance: the single vermilion accent)
+ *   INK  = how sure we are   (confidence: line weight, bar count, ink density)
+ *   BLUE = how notable it is (significance and selection: one cyanotype blue)
+ * Nothing else is coloured. Errors alone borrow a brick red, so a failed form
+ * never reads as "historically significant".
  *
  * Fonts are self-hosted (SIL OFL, see lib/assets/fonts/OFL.txt) so the strict
  * `default-src 'self'` CSP never needs a third-party font origin.
@@ -116,29 +118,36 @@
 	--tabbar-h: 0px;
 	--dossier-w: 440px;
 
-	/* Paper (light, default) */
-	--paper: oklch(0.985 0.003 85);
+	/* Paper (light, default): a cool drafting sheet and archival ink. */
+	--paper: oklch(0.99 0.0012 250);
 	--surface: oklch(1 0 0);
-	--sunken: oklch(0.962 0.004 85);
-	--ink: oklch(0.2 0.008 60);
-	--ink-2: oklch(0.4 0.008 60);
-	--ink-3: oklch(0.53 0.008 60);
-	--line: oklch(0.2 0.008 60 / 0.11);
-	--line-strong: oklch(0.2 0.008 60 / 0.24);
-	--hover: oklch(0.2 0.008 60 / 0.045);
-	--pressed: oklch(0.2 0.008 60 / 0.08);
-	--accent: oklch(0.55 0.19 33);
-	--accent-soft: oklch(0.55 0.19 33 / 0.085);
-	--accent-line: oklch(0.55 0.19 33 / 0.4);
-	--on-accent: oklch(0.99 0.005 85);
-	--scrim: oklch(0.2 0.008 60 / 0.32);
+	--sunken: oklch(0.966 0.002 250);
+	--ink: oklch(0.2 0.008 262);
+	--ink-2: oklch(0.41 0.008 262);
+	--ink-3: oklch(0.535 0.008 262);
+	--line: oklch(0.2 0.008 262 / 0.11);
+	--line-strong: oklch(0.2 0.008 262 / 0.24);
+	--hover: oklch(0.2 0.008 262 / 0.045);
+	--pressed: oklch(0.2 0.008 262 / 0.08);
+	/* Cyanotype blue: #1D549F, with #2864B4 where it is lit (hover, focus). */
+	--accent: oklch(0.453 0.135 257.4);
+	--accent-lit: oklch(0.507 0.141 256.9);
+	--accent-soft: oklch(0.453 0.135 257.4 / 0.075);
+	--accent-line: oklch(0.453 0.135 257.4 / 0.38);
+	/* Tier II: the same hue with the chroma let out, so tier I owns the blue. */
+	--accent-quiet: oklch(0.56 0.04 257);
+	--on-accent: oklch(0.99 0.004 257);
+	--danger: oklch(0.5 0.17 27);
+	--danger-soft: oklch(0.5 0.17 27 / 0.075);
+	--danger-line: oklch(0.5 0.17 27 / 0.4);
+	--scrim: oklch(0.2 0.01 262 / 0.32);
 	--img-outline: oklch(0 0 0 / 0.1);
 	--shadow-float:
-		0 0 0 1px oklch(0.2 0.008 60 / 0.08), 0 1px 2px oklch(0.2 0.008 60 / 0.05),
-		0 8px 24px -6px oklch(0.2 0.008 60 / 0.12);
+		0 0 0 1px oklch(0.2 0.008 262 / 0.08), 0 1px 2px oklch(0.2 0.008 262 / 0.05),
+		0 8px 24px -6px oklch(0.2 0.008 262 / 0.12);
 	--shadow-modal:
-		0 0 0 1px oklch(0.2 0.008 60 / 0.08), 0 2px 6px oklch(0.2 0.008 60 / 0.06),
-		0 24px 64px -12px oklch(0.2 0.008 60 / 0.28);
+		0 0 0 1px oklch(0.2 0.008 262 / 0.08), 0 2px 6px oklch(0.2 0.008 262 / 0.06),
+		0 24px 64px -12px oklch(0.2 0.008 262 / 0.28);
 
 	color-scheme: light;
 }
@@ -147,17 +156,23 @@
 	--paper: oklch(0.155 0.004 260);
 	--surface: oklch(0.192 0.005 260);
 	--sunken: oklch(0.128 0.004 260);
-	--ink: oklch(0.95 0.004 85);
-	--ink-2: oklch(0.77 0.005 85);
-	--ink-3: oklch(0.63 0.006 85);
+	--ink: oklch(0.95 0.003 262);
+	--ink-2: oklch(0.77 0.007 262);
+	--ink-3: oklch(0.63 0.008 262);
 	--line: oklch(1 0 0 / 0.1);
 	--line-strong: oklch(1 0 0 / 0.22);
 	--hover: oklch(1 0 0 / 0.055);
 	--pressed: oklch(1 0 0 / 0.1);
-	--accent: oklch(0.71 0.17 38);
-	--accent-soft: oklch(0.71 0.17 38 / 0.13);
-	--accent-line: oklch(0.71 0.17 38 / 0.45);
-	--on-accent: oklch(0.16 0.01 40);
+	/* The same blue lifted for a dark sheet: #6BA3F5. */
+	--accent: oklch(0.712 0.134 257.8);
+	--accent-lit: oklch(0.79 0.105 255);
+	--accent-soft: oklch(0.712 0.134 257.8 / 0.14);
+	--accent-line: oklch(0.712 0.134 257.8 / 0.45);
+	--accent-quiet: oklch(0.66 0.045 257);
+	--on-accent: oklch(0.17 0.02 257);
+	--danger: oklch(0.74 0.14 27);
+	--danger-soft: oklch(0.74 0.14 27 / 0.13);
+	--danger-line: oklch(0.74 0.14 27 / 0.45);
 	--scrim: oklch(0 0 0 / 0.6);
 	--img-outline: oklch(1 0 0 / 0.1);
 	--shadow-float:
@@ -461,7 +476,7 @@ svg {
 		border-color: transparent;
 	}
 	.btn--accent:not(:disabled):hover {
-		background: color-mix(in oklch, var(--accent) 88%, var(--ink));
+		background: var(--accent-lit);
 		border-color: transparent;
 	}
 	.btn--ghost:not(:disabled):hover {
@@ -814,23 +829,23 @@ svg {
 	background: var(--line);
 }
 .field .req {
-	color: var(--accent);
+	color: var(--danger);
 }
 .input[aria-invalid='true'],
 .textarea[aria-invalid='true'],
 .select[aria-invalid='true'] {
-	border-color: var(--accent);
+	border-color: var(--danger);
 }
 .form-error {
 	display: flex;
 	gap: 8px;
 	padding: 10px 12px;
-	border: 1px solid var(--accent-line);
+	border: 1px solid var(--danger-line);
 	border-radius: var(--r-sm);
-	background: var(--accent-soft);
+	background: var(--danger-soft);
 	font-size: 13px;
 	line-height: 1.45;
-	color: var(--accent);
+	color: var(--danger);
 }
 @media (max-width: 560px) {
 	.form-row {

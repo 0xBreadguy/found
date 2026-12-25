@@ -27,22 +27,7 @@ export function typeFromExtension(filename: string): EvidenceMime | null {
   return EXTENSION_TYPES[filename.split(".").pop()?.toLowerCase() ?? ""] ?? null;
 }
 
-/**
- * Ahnentafel slots named by an evidence filename prefix:
- * `A12-A13-karberg-headstone.jpg` -> [12, 13]; `A4-context-...jpg` -> [4].
- */
-export function evidenceSlots(filename: string): number[] {
-  const slots: number[] = [];
-  let rest = filename;
-  for (;;) {
-    const match = /^A-?(\d{1,9})(?:[-_.]|$)/.exec(rest);
-    if (!match) break;
-    const slot = Number(match[1]);
-    if (!slots.includes(slot)) slots.push(slot);
-    rest = rest.slice(match[0].length);
-  }
-  return slots;
-}
+export { evidenceSlots } from "@found/core";
 
 function latin1(bytes: Uint8Array, start: number, length: number): string {
   let out = "";
@@ -202,7 +187,7 @@ export function pdfHasEmbeddedExif(input: Uint8Array): boolean {
 
 export type PreparedEvidence =
   | { ok: true; mimeType: EvidenceMime; bytes: Uint8Array }
-  | { ok: false; reason: "unrecognized_type" | "extension_mismatch" | "malformed" | "pdf_embedded_exif" };
+  | { ok: false; reason: "unrecognized_type" | "extension_mismatch" | "malformed" | "pdf_embedded_exif" | "pdf_metadata" };
 
 /** Verifies a file's type and returns metadata-free bytes that are safe to place in a published directory. */
 export function prepareEvidence(filename: string, input: Uint8Array): PreparedEvidence {
@@ -210,7 +195,12 @@ export function prepareEvidence(filename: string, input: Uint8Array): PreparedEv
   if (mimeType === null) return { ok: false, reason: "unrecognized_type" };
   if (typeFromExtension(filename) !== mimeType) return { ok: false, reason: "extension_mismatch" };
   if (mimeType === "application/pdf") {
-    return pdfHasEmbeddedExif(input) ? { ok: false, reason: "pdf_embedded_exif" } : { ok: true, mimeType, bytes: input };
+    if (pdfHasEmbeddedExif(input)) return { ok: false, reason: "pdf_embedded_exif" };
+    // PDF dictionaries can reference metadata elsewhere, including compressed streams.
+    const pdf = new TextDecoder("latin1").decode(input);
+    if (/\/(?:Info|Author|Creator|Producer|Title|Subject|Metadata)\b|<x:xmpmeta\b/i.test(pdf))
+      return { ok: false, reason: "pdf_metadata" };
+    return { ok: true, mimeType, bytes: input };
   }
   const bytes = mimeType === "image/jpeg" ? stripJpegMetadata(input) : stripPngMetadata(input);
   return bytes === null ? { ok: false, reason: "malformed" } : { ok: true, mimeType, bytes };

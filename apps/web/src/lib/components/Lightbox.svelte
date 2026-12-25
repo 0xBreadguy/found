@@ -22,6 +22,8 @@
 	let ty = $state(0);
 	let dragging = $state(false);
 	let loaded = $state(false);
+	/** The file is missing or is not an image the browser can decode. */
+	let failed = $state(false);
 	let stageEl: HTMLDivElement | null = $state(null);
 	let rootEl: HTMLDivElement | null = $state(null);
 	const zoomed = $derived(scale > 1.01);
@@ -36,6 +38,7 @@
 		void box.index;
 		reset();
 		loaded = false;
+		failed = false;
 	});
 
 	$effect(() => {
@@ -70,7 +73,7 @@
 	let moved = false;
 
 	function onPointerDown(event: PointerEvent) {
-		if (pdf) return;
+		if (pdf || failed) return;
 		start = { x: event.clientX, y: event.clientY, tx, ty };
 		moved = false;
 		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
@@ -94,7 +97,7 @@
 		if (!wasDrag) zoomAt(event.clientX, event.clientY, zoomed ? 1 : 2.5);
 	}
 	function onWheel(event: WheelEvent) {
-		if (pdf) return;
+		if (pdf || failed) return;
 		event.preventDefault();
 		zoomAt(event.clientX, event.clientY, scale * Math.exp(-event.deltaY * 0.002));
 	}
@@ -106,8 +109,30 @@
 		return () => el.removeEventListener('wheel', onWheel);
 	});
 
+	/** Tab stays inside the viewer: the page behind it is inert while this is open. */
+	function trapTab(event: KeyboardEvent) {
+		if (!rootEl) return;
+		const stops = [
+			...rootEl.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), [tabindex]:not([tabindex="-1"])')
+		].filter((el) => el.getClientRects().length > 0);
+		if (stops.length === 0) {
+			event.preventDefault();
+			return;
+		}
+		const first = stops[0]!;
+		const last = stops[stops.length - 1]!;
+		const current = document.activeElement;
+		const outside = !current || current === rootEl || !rootEl.contains(current);
+		if (event.shiftKey ? outside || current === first : outside || current === last) {
+			event.preventDefault();
+			(event.shiftKey ? last : first).focus();
+		}
+	}
+
 	function onKeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape') {
+		if (event.key === 'Tab') {
+			trapTab(event);
+		} else if (event.key === 'Escape') {
 			event.preventDefault();
 			event.stopPropagation();
 			if (zoomed) reset();
@@ -147,7 +172,7 @@
 			{#if item.date?.raw}<span>·</span><span>{item.date.raw}</span>{/if}
 		</p>
 		<div class="bar-tools">
-			{#if !pdf}
+			{#if !pdf && !failed}
 				<button type="button" class="icon-btn" aria-label="Zoom out" disabled={!zoomed} onclick={() => { scale = Math.max(1, scale / 1.5); if (scale === 1) reset(); }}>
 					<Icon name="minus" size={16} />
 				</button>
@@ -167,7 +192,7 @@
 
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div
-		class={['stage', zoomed && 'zoomed', dragging && 'dragging']}
+		class={['stage', zoomed && 'zoomed', dragging && 'dragging', (pdf || failed) && 'still']}
 		bind:this={stageEl}
 		onpointerdown={onPointerDown}
 		onpointermove={onPointerMove}
@@ -186,6 +211,17 @@
 					Open the PDF <Icon name="external" size={14} />
 				</a>
 			</div>
+		{:else if failed}
+			<div class="pdf-card" role="alert">
+				<Icon name="image" size={30} />
+				<p class="pdf-title serif">This image could not be shown</p>
+				<p class="pdf-note">The file is missing, or it is in a format this browser cannot display.</p>
+				{#if box.items.length > 1}
+					<button type="button" class="btn pdf-open" onclick={() => step(1)}>
+						Next item <Icon name="arrow-right" size={14} />
+					</button>
+				{/if}
+			</div>
 		{:else}
 			{#key item.id}
 				<img
@@ -194,6 +230,10 @@
 					alt={prettyCaption(item.caption)}
 					draggable="false"
 					onload={() => (loaded = true)}
+					onerror={() => {
+						failed = true;
+						reset();
+					}}
 					style:transform="translate({tx}px, {ty}px) scale({scale})"
 				/>
 			{/key}
@@ -226,7 +266,7 @@
 				{#if mentioned.length > 6}<span class="num cap-more">+{mentioned.length - 6}</span>{/if}
 			</div>
 		{/if}
-		{#if !pdf}
+		{#if !pdf && !failed}
 			<p class="cap-hint kicker">{zoomed ? 'Drag to pan · click to reset' : 'Click to zoom'}</p>
 		{/if}
 	</footer>
@@ -299,6 +339,9 @@
 	}
 	.stage.dragging {
 		cursor: grabbing;
+	}
+	.stage.still {
+		cursor: default;
 	}
 	.image {
 		max-width: calc(100% - 140px);

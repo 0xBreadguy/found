@@ -1,4 +1,4 @@
-/** Scan built files for private strings, source maps and a missing CSP. */
+/** Scan built files for private strings, family-only bundles, source maps and a missing CSP. */
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
@@ -72,6 +72,12 @@ export function checkHeaders(headers: string): string[] {
   });
 }
 
+/**
+ * A bundle that may name living relatives. Matches JSON key syntax in any file,
+ * including JSON escaped inside HTML; minified code uses unquoted keys.
+ */
+const FAMILY_BUNDLE = /"projectionMode\\*"\s*:\s*\\*"family-passcode\\*"/;
+
 function readContents(path: string): Buffer {
   const bytes = readFileSync(path);
   if (path.endsWith(".gz")) return gunzipSync(bytes);
@@ -85,8 +91,14 @@ export interface DistScanResult {
   problems: string[];
 }
 
-/** Check every file under `dir`. An empty or missing directory fails. */
-export function scanDist(dir: string): DistScanResult {
+/**
+ * Check every file under `dir`. An empty or missing directory fails, and so does
+ * a family-passcode bundle unless the command line says the deploy is gated.
+ */
+export function scanDist(
+  dir: string,
+  { allowFamilyBundle = process.argv.includes("--allow-family-bundle") } = {}
+): DistScanResult {
   const problems: string[] = [];
   let files = 0;
   let hasHeaders = false;
@@ -105,6 +117,9 @@ export function scanDist(dir: string): DistScanResult {
       const text = readContents(path).toString("utf8");
       problems.push(...findPrivateStrings(shown).map((what) => `${shown}: name has ${what}`));
       problems.push(...findPrivateStrings(text).map((what) => `${shown}: ${what}`));
+      if (!allowFamilyBundle && FAMILY_BUNDLE.test(text)) {
+        problems.push(`${shown}: family-passcode bundle (--allow-family-bundle is only for gated deploys)`);
+      }
       if (/\.map(\.gz|\.br)?$/i.test(shown)) problems.push(`${shown}: source map`);
       if (/sourceMappingURL=data:/.test(text)) problems.push(`${shown}: inline source map`);
       if (shown === "_headers") {

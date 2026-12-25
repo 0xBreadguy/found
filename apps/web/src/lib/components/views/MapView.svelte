@@ -127,20 +127,31 @@
 	const range = $derived<[number, number]>(archiveStore.yearRange ?? extent ?? [0, 0]);
 	const filtered = $derived(archiveStore.yearRange !== null);
 
+	/** A mistyped year (12, 20231) must not ask for a million bars. */
+	const BAR_FLOOR = 1000;
+	const BAR_CEILING = 2100;
+	const MAX_BARS = 100;
+
 	const decadeBars = $derived.by(() => {
-		if (!extent) return [];
-		const start = Math.floor(extent[0] / 10) * 10;
-		const end = Math.floor(extent[1] / 10) * 10;
+		if (!extent || !Number.isFinite(extent[0]) || !Number.isFinite(extent[1])) return [];
+		const start = Math.floor(Math.max(BAR_FLOOR, extent[0]) / 10) * 10;
+		const end = Math.floor(Math.min(BAR_CEILING, extent[1]) / 10) * 10;
+		if (end < start) return [];
+		// Decades by default; a very long span widens the bucket instead of adding bars.
+		const width = 10 * Math.ceil(((end - start) / 10 + 1) / MAX_BARS);
 		const counts = new Map<number, number>();
 		for (const event of bundle.events) {
 			const year = event.date?.sortYear;
-			if (year === undefined) continue;
-			const decade = Math.floor(year / 10) * 10;
-			counts.set(decade, (counts.get(decade) ?? 0) + 1);
+			if (year === undefined || year < start || year >= end + 10) continue;
+			const bucket = start + Math.floor((year - start) / width) * width;
+			counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
 		}
-		const max = Math.max(1, ...counts.values());
-		const bars: Array<{ decade: number; h: number }> = [];
-		for (let d = start; d <= end; d += 10) bars.push({ decade: d, h: (counts.get(d) ?? 0) / max });
+		let max = 1;
+		for (const n of counts.values()) if (n > max) max = n;
+		const bars: Array<{ decade: number; last: number; h: number }> = [];
+		for (let d = start; d <= end; d += width) {
+			bars.push({ decade: d, last: d + width - 1, h: (counts.get(d) ?? 0) / max });
+		}
 		return bars;
 	});
 
@@ -587,7 +598,7 @@
 					<div class="scrub-bars" aria-hidden="true">
 						{#each decadeBars as bar (bar.decade)}
 							<i
-								class={[bar.decade + 9 >= range[0] && bar.decade <= range[1] && 'in']}
+								class={[bar.last >= range[0] && bar.decade <= range[1] && 'in']}
 								style:height="{Math.max(4, bar.h * 100)}%"
 							></i>
 						{/each}
@@ -722,7 +733,7 @@
 	</div>
 
 	<div class="panel-foot">
-		<p class="key-row"><span class="key-arc"></span> Arc runs from origin (faint) to destination (rubric)</p>
+		<p class="key-row"><span class="key-arc"></span> Arc runs from origin (faint) to destination (blue)</p>
 		<p class="key-row"><span class="key-halo"></span> Dashed halo = how precisely the place is known</p>
 		<label class="pmtiles">
 			<Icon name="layers" size={13} />
@@ -1261,7 +1272,7 @@
 		height: 8px;
 		margin: 0 3px;
 		background: var(--paper);
-		box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 1.5px var(--paper);
+		box-shadow: inset 0 0 0 1.5px var(--accent-quiet), 0 0 0 1.5px var(--paper);
 	}
 	.atlas :global(.atlas-pin-label) {
 		padding: 2px 7px 2px 6px;

@@ -122,12 +122,17 @@ describe("evidence metadata stripping", () => {
     expect(prepareEvidence("A2-broken.jpg", jpeg(1).subarray(0, 40))).toEqual({ ok: false, reason: "malformed" });
     const pdf = new Uint8Array(ascii("%PDF-1.4\n1 0 obj\nstream\n"));
     expect(prepareEvidence("A2-deed.pdf", pdf)).toMatchObject({ ok: true, mimeType: "application/pdf" });
+    for (const marker of ["/Info", "/Author", "/Creator", "/Producer", "/Title", "/Subject", "/Metadata", "<x:xmpmeta>"]) {
+      const bytes = new Uint8Array([...pdf, ...ascii(marker + " (private)")]);
+      expect(prepareEvidence("A2-deed.pdf", bytes)).toEqual({ ok: false, reason: "pdf_metadata" });
+    }
     const photoPdf = new Uint8Array([...pdf, ...ascii("Exif\0\0MM")]);
     expect(pdfHasEmbeddedExif(photoPdf)).toBe(true);
     expect(prepareEvidence("A2-photo.pdf", photoPdf)).toEqual({ ok: false, reason: "pdf_embedded_exif" });
   });
 
   test("evidenceSlots reads every A<n> prefix", () => {
+    expect(evidenceSlots("A2-a1-group.jpg")).toEqual([2, 1]);
     expect(evidenceSlots("A10-1950-census.jpg")).toEqual([10]);
     expect(evidenceSlots("A12-A13-karberg-headstone.jpg")).toEqual([12, 13]);
     expect(evidenceSlots("A432-A878-pension-s32459.pdf")).toEqual([432, 878]);
@@ -162,6 +167,13 @@ describe("seal-csp", () => {
     expect(() => sealHeaders("/*\n  X-Frame-Options: DENY\n", [])).toThrow(/script-src/);
   });
 
+  test("leaves comments, other headers and script-src-elem alone", () => {
+    const comments = "  # Content-Security-Policy: script-src 'self'\r\nX-Note: script-src 'self'\r\n";
+    const line = "  Content-Security-Policy: script-src-elem 'none'; script-src 'self'";
+    expect(sealHeaders(comments + line + "\r\n", ["'sha256-X'"])).toBe(comments + line + " 'sha256-X'\r\n");
+    expect(() => sealHeaders(comments, [])).toThrow(/script-src/);
+  });
+
   test("seals a build directory in place", async () => {
     write("build/index.html", html);
     write("build/nested/page.html", "<script>one()</script>");
@@ -190,6 +202,7 @@ describe("import-genealogy -> audit -> export", () => {
     write("snapshot/notes/w2-lindholm.md", "# not a manifest");
     write("snapshot/evidence/headstones/A2-edmund-harrow-headstone.jpg", jpeg(6));
     write("snapshot/evidence/headstones/A4-A5-harrow-lindholm-headstone.png", PNG_WITH_TEXT);
+    write("snapshot/evidence/portraits/A2-a1-group.jpg", jpeg(1));
     write("snapshot/evidence/portraits/A1-tobias-portrait.jpg", jpeg(1));
     write("snapshot/evidence/portraits/A2-A1-edmund-with-grandson.jpg", jpeg(1));
     write("snapshot/evidence/census/A3-unknown-lindholm-census.jpg", jpeg(1));
@@ -220,6 +233,7 @@ describe("import-genealogy -> audit -> export", () => {
     expect(copied("headstones/A4-A5-harrow-lindholm-headstone.png")).toBe(true);
     expect(copied("vital-records/A2-death-certificate.pdf")).toBe(true);
     // Living proband, a photo that also shows him, an undated unknown, a fake JPEG and a photo-PDF stay behind.
+    expect(copied("portraits/A2-a1-group.jpg")).toBe(false);
     expect(copied("portraits/A1-tobias-portrait.jpg")).toBe(false);
     expect(copied("portraits/A2-A1-edmund-with-grandson.jpg")).toBe(false);
     expect(copied("census/A3-unknown-lindholm-census.jpg")).toBe(false);
@@ -237,6 +251,7 @@ describe("import-genealogy -> audit -> export", () => {
     expect(bySrc.get("evidence/headstones/A2-edmund-harrow-headstone.jpg")).toMatchObject({ category: "headstone", mimeType: "image/jpeg", mentions: ["p_a2"], exifStripped: true });
     expect(bySrc.get("evidence/headstones/A4-A5-harrow-lindholm-headstone.png")!.mentions.sort()).toEqual(["p_a4", "p_a5"]);
     expect(bySrc.get("evidence/portraits/A2-A1-edmund-with-grandson.jpg")).toMatchObject({ mentions: ["p_a2", "p_a1"], exifStripped: false });
+    expect(bySrc.get("evidence/portraits/A2-a1-group.jpg")).toMatchObject({ mentions: ["p_a2", "p_a1"], exifStripped: false });
     expect(bySrc.get("evidence/portraits/A1-tobias-portrait.jpg")).toMatchObject({ exifStripped: false });
     expect(bySrc.has("evidence/census/A2-not-really-a-photo.jpg")).toBe(false);
     expect(JSON.stringify(archive)).not.toContain(scratch);
@@ -300,12 +315,35 @@ describe("import-genealogy -> audit -> export", () => {
     expect(findings.map((finding) => finding.kind)).toEqual(["private_identifier:draft_serial"]);
   });
 
+  test("review preserves paragraphs, scrubs short names and requires explicit metadata removal", async () => {
+    const a = readJson<PrivateArchive>("private.local.json");
+    a.people[0]!.nameVariants = ["Jane {Q}", "Unknown"];
+    const photo = a.media.find((m) => m.src.endsWith("A2-edmund-harrow-headstone.jpg"))!;
+    delete photo.exifStripped;
+    a.stories.push({
+      id: "test", title: "Book", subtitle: "A story", era: "Past", region: "West", tag: "discovery",
+      personIds: ["p_a2"], placeIds: [], summary: "Unknown",
+      body: "1842 at St. Mary's Church\n\nTobias Harrow  and Jane {Q} lived at 42 Birch St.",
+    });
+    const input = write("review-input.json", JSON.stringify(a));
+    const out = join(scratch, "reviewed.json");
+    expect(await main(["review-deceased", "--input=" + input, "--out=" + out, "--reviewer=Editor"])).toBe(0);
+    const reviewed = readJson<PrivateArchive>("reviewed.json");
+    expect(reviewed.stories[0]?.reviewedBody?.text).toBe(
+      "1842 at St. Mary's Church\n\n[living relative] and [living relative] lived at [street address omitted]",
+    );
+    expect(reviewed.media.find((m) => m.id === photo.id)!.reviewedCaption).toBeUndefined();
+    const bundle = projectToPublicBundle(a, { mode: "public-strict", referenceYear: 2026 });
+    bundle.title = "Tobias Harrow";
+    expect(checkExportedBundle(bundle, JSON.stringify(bundle), a, 2026)[0]?.kind).toBe("living_name");
+  });
+
   test("refuses archives from a newer schema version, and non-archives", async () => {
     const newer = { ...readJson<PrivateArchive>("private.local.json"), schemaVersion: SCHEMA_VERSION + 1 };
     write("newer.local.json", JSON.stringify(newer));
-    for (const command of ["audit", "export"]) {
+    for (const command of ["audit", "export", "review-deceased"]) {
       output.length = 0;
-      const args = [command, `--input=${join(scratch, "newer.local.json")}`, ...(command === "export" ? [`--out=${join(scratch, "never.json")}`] : [])];
+      const args = [command, `--input=${join(scratch, "newer.local.json")}`, ...(command === "review-deceased" ? ["--reviewer=Editor"] : []), ...(command !== "audit" ? [`--out=${join(scratch, "never.json")}`] : [])];
       expect(await main(args)).toBe(1);
       expect(output.join("\n")).toMatch(/Refusing to open schemaVersion/);
     }
@@ -315,6 +353,28 @@ describe("import-genealogy -> audit -> export", () => {
     expect(await main(["audit", `--input=${join(scratch, "bundle-public-strict.json")}`])).toBe(1);
     expect(await main(["export", `--input=${join(scratch, "missing.json")}`, `--out=${join(scratch, "never.json")}`])).toBe(1);
   });
+});
+
+test("intake returns failure on unreadable or unacknowledged submissions and records only confirmed IDs", async () => {
+  const id = "2026-01-01T00-00-00-000Z-00000000-0000-4000-8000-000000000000";
+  const submission = { id, kind: "document", title: "Letter", attachments: [] };
+  const fetch = spyOn(globalThis, "fetch");
+  try {
+    for (const [unreadable, acknowledged, missing, code, confirmed] of [
+      [0, [id], [], 0, true],
+      [1, [id], [], 1, true],
+      [0, ["unrequested"], [], 1, false],
+      [0, [id], [id], 1, false],
+    ] as const) {
+      fetch.mockResolvedValueOnce(Response.json({ submissions: [submission], unreadable }))
+        .mockResolvedValueOnce(Response.json({ acknowledged, missing }));
+      expect(await main(["intake", "pull", "--endpoint=https://example.invalid", "--token=t", "--ack", "--out=" + scratch])).toBe(code);
+      const index = readJson<{ submissions: { acknowledged: boolean }[] }>("intake-index.json");
+      expect(index.submissions[0]?.acknowledged).toBe(confirmed);
+    }
+  } finally {
+    fetch.mockRestore();
+  }
 });
 
 describe("demo and usage", () => {

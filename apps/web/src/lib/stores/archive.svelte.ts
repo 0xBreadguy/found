@@ -120,10 +120,36 @@ async function fetchValidatedBundle(url: string): Promise<PublishedBundle | null
 		const contentType = res.headers.get('content-type') ?? '';
 		if (!contentType.includes('json') && !url.endsWith('.json')) return null;
 		const json = (await res.json()) as unknown;
-		return validatePublishedBundle(json);
+		return resolveMediaPaths(validatePublishedBundle(json), res.url || url);
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * A bundle names its evidence relative to itself (`evidence/census/a.jpg`), so
+ * the same file works from `/family/`, `/local-preview/` or a `?data=` path.
+ * Root-absolute and `https:` sources are left exactly as published.
+ */
+function resolveMediaPaths(bundle: PublishedBundle, bundleUrl: string): PublishedBundle {
+	if (typeof window === 'undefined') return bundle;
+	let base: URL;
+	try {
+		base = new URL(bundleUrl, window.location.href);
+	} catch {
+		return bundle;
+	}
+	if (!bundle.media.some((m) => !/^(?:\/|[a-z][a-z0-9+.-]*:)/i.test(m.src))) return bundle;
+	const media = bundle.media.map((m) => {
+		if (/^(?:\/|[a-z][a-z0-9+.-]*:)/i.test(m.src)) return m;
+		try {
+			const resolved = new URL(m.src, base);
+			return resolved.origin === base.origin ? { ...m, src: resolved.pathname } : m;
+		} catch {
+			return m;
+		}
+	});
+	return { ...bundle, media } as PublishedBundle;
 }
 
 export class ArchiveStore {
@@ -328,7 +354,12 @@ export class ArchiveStore {
 		const pathMatch =
 			url.pathname.match(/^\/p\/([^/]+)$/) ?? url.hash.match(/^#\/?p\/([^/?#]+)$/);
 		if (pathMatch?.[1]) {
-			this.selectedPersonId = decodeURIComponent(pathMatch[1]);
+			// A malformed escape (`/p/%zz`) is a bad link, not a reason to fail startup.
+			try {
+				this.selectedPersonId = decodeURIComponent(pathMatch[1]);
+			} catch {
+				this.selectedPersonId = null;
+			}
 		}
 
 		const viewParam = params.get('view') as ActiveView | null;
@@ -420,6 +451,8 @@ export class ArchiveStore {
 		this.sourceLabel = sourceLabel;
 		this.warnings = warnings;
 		this.error = null;
+		// A branch, grade or year window from the last archive means nothing in this one.
+		this.clearFilters();
 
 		const personIds = new Set(bundle.people.map((p) => p.id));
 		if (!this.perspectiveRootId || !personIds.has(this.perspectiveRootId)) {
@@ -441,9 +474,10 @@ export class ArchiveStore {
 	/**
 	 * Loads the archive in strict priority order:
 	 * 1. `?data=<same-origin-relative-path>`
-	 * 2. `/local-preview/published-bundle.json` (gitignored private local preview)
-	 * 3. `/demo/published-bundle.json` (bundled static fictional demo)
-	 * 4. In-memory `createDemoBundle()` fallback (guaranteed zero-network boot)
+	 * 2. `/family/published-bundle.json` (a deployed family archive)
+	 * 3. `/local-preview/published-bundle.json` (gitignored private local preview, dev only)
+	 * 4. `/demo/published-bundle.json` (bundled static fictional demo)
+	 * 5. In-memory `createDemoBundle()` fallback (guaranteed zero-network boot)
 	 */
 	async loadDefaultBundle(): Promise<void> {
 		this.loading = true;
@@ -465,6 +499,12 @@ export class ArchiveStore {
 				this.warnings = [
 					`Requested local data path "${dataParam}" could not be loaded or validated; falling back to default archive.`
 				];
+			}
+
+			const family = await fetchValidatedBundle('/family/published-bundle.json');
+			if (family) {
+				this.applyBundle(family, 'family', '/family/published-bundle.json');
+				return;
 			}
 
 			const localPreview = await fetchValidatedBundle('/local-preview/published-bundle.json');
@@ -504,7 +544,9 @@ export class ArchiveStore {
 			const result = await loadBundleFromFile(file);
 			this.applyBundle(result.bundle, 'local-file', result.sourceLabel, result.warnings);
 			if (options.persistToOpfs && this.opfsAvailable) {
-				const saved = await saveToOpfs(result.bundle, result.sourceLabel);
+				// `blob:` pictures die with the tab and would fail validation on the
+				// way back in, so the saved copy is the archive without them.
+				const saved = await saveToOpfs(result.persistableBundle, result.sourceLabel);
 				if (saved) this.hasOpfsSaved = true;
 			}
 			this.modalState = null;
@@ -527,6 +569,7 @@ export class ArchiveStore {
 				this.hasOpfsSaved = false;
 				return false;
 			}
+			revokeActiveMediaUrls();
 			this.applyBundle(saved.bundle, 'local-file', `${saved.sourceLabel} (local browser storage)`);
 			this.hasOpfsSaved = true;
 			return true;

@@ -107,21 +107,23 @@ export async function pullIntake(options: IntakePullOptions): Promise<IntakePull
   }
 
   // 1. List every quarantined submission.
+  const result: IntakePullResult = { pulled: [], acknowledged: [], failed: [] };
   const submissions: IntakeSubmission[] = [];
   let cursor: string | undefined;
   for (let page = 0; ; page++) {
     if (page >= MAX_PAGES) throw new CliError("The server kept returning more pages; giving up.");
     const response = await fetchImpl(cursor ? `${pullUrl}?cursor=${encodeURIComponent(cursor)}` : pullUrl, { headers });
     if (!response.ok) throw new CliError(`Listing the inbox failed: ${await describeFailure(response)}`);
-    const body = (await response.json()) as { submissions?: unknown; truncated?: unknown; cursor?: unknown };
+    const body = (await response.json()) as { submissions?: unknown; unreadable?: unknown; truncated?: unknown; cursor?: unknown };
     if (!Array.isArray(body.submissions)) throw new CliError("The server response has no submissions list.");
+    if (typeof body.unreadable === "number" && body.unreadable > 0)
+      result.failed.push({ id: `page ${page + 1}`, reason: `${body.unreadable} unreadable submission(s)` });
     submissions.push(...(body.submissions as IntakeSubmission[]));
     if (body.truncated !== true || typeof body.cursor !== "string") break;
     cursor = body.cursor;
   }
 
   // 2. Download each one completely before it counts as pulled.
-  const result: IntakePullResult = { pulled: [], acknowledged: [], failed: [] };
   for (const submission of submissions) {
     const id: unknown = submission?.id;
     if (typeof id !== "string" || !SUBMISSION_ID.test(id)) {
@@ -184,9 +186,16 @@ export async function pullIntake(options: IntakePullOptions): Promise<IntakePull
         for (const id of ids) result.failed.push({ id, reason });
         continue;
       }
-      const body = (await response.json()) as { acknowledged?: unknown };
-      const acknowledged = Array.isArray(body.acknowledged) ? body.acknowledged.filter((id): id is string => typeof id === "string") : [];
-      result.acknowledged.push(...acknowledged);
+      const body = (await response.json()) as { acknowledged?: unknown; missing?: unknown };
+      const acknowledged = new Set(Array.isArray(body.acknowledged) ? body.acknowledged : []);
+      const missing = new Set(Array.isArray(body.missing) ? body.missing : []);
+      for (const id of ids) {
+        if (missing.has(id) || !acknowledged.has(id))
+          result.failed.push({ id, reason: "server did not acknowledge submission" });
+        else result.acknowledged.push(id);
+      }
+      for (const id of missing)
+        if (!ids.includes(id)) result.failed.push({ id: String(id), reason: "unexpected missing submission" });
     }
     const done = new Set(result.acknowledged);
     for (const entry of index.submissions) if (done.has(entry.id)) entry.acknowledged = true;

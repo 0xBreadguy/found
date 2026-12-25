@@ -10,45 +10,15 @@
  */
 
 import {
+  collectProtectedLivingNames,
   createReviewedText,
+  redactPii,
   resolveLivingStatus,
   scanTextForPii,
   verifyReviewedText,
-  type PrivateArchive,
 } from "@found/core";
-import { CliError, parseFlags, parseYear, readJsonFile, writeJsonAtomic } from "../lib/cli-kit";
-
-function scrubForPublicReview(text: string, livingNames: string[]): string {
-  let out = text;
-  // Redact SSNs (hyphenated, space-separated, or labeled)
-  out = out.replace(/\b\d{3}[-\s]\d{2}[-\s]\d{4}\b/g, "[redacted-id]");
-  out = out.replace(/\b(?:ssn|social\s+security(?:\s*(?:no\.?|number|#))?)\s*[:#-]?\s*\d{9}\b/gi, "[redacted-id]");
-  // Redact emails & phone numbers
-  out = out.replace(/[\w.+%-]+@[\w.-]+\.[a-z]{2,}/gi, "[redacted-contact]");
-  out = out.replace(
-    /(?<!\d)(?:\+?1[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?!\d)|\+\d{1,3}(?:[ .()-]*\d){7,14}\b/g,
-    "[redacted-phone]",
-  );
-  // Redact specific street addresses
-  out = out.replace(
-    /\b\d{1,6}[a-z]?\s+(?:[\p{L}\d.'’\-]+\s+){1,6}(?:street|st|avenue|ave|road|rd|boulevard|blvd|lane|ln|drive|dr|court|ct|way|circle|cir|terrace|ter|place|pl|parkway|pkwy|highway|hwy|trail|trl)\b\.?/giu,
-    "[street address omitted]",
-  );
-  // Redact living names (all separator & reversed forms)
-  for (const name of livingNames) {
-    const parts = name.trim().split(/\s+/).filter(Boolean).map((p) => p.replace(/[.*+?^$()|[\]\\]/g, "\\$&"));
-    if (!parts.length) continue;
-    const patterns = [parts.join("[\\s._-]+")];
-    if (parts.length >= 2) {
-      const last = parts[parts.length - 1]!;
-      const first = parts.slice(0, -1).join("[\\s._-]+");
-      patterns.push(`${last},\\s*${first}`);
-    }
-    const re = new RegExp(`(?<![\\p{L}\\p{N}])(?:${patterns.join("|")})(?![\\p{L}\\p{N}])`, "giu");
-    out = out.replace(re, "[living relative]");
-  }
-  return out.replace(/\s{2,}/g, " ").trim();
-}
+import { CliError, parseFlags, parseYear, writeJsonAtomic } from "../lib/cli-kit";
+import { readPrivateArchive } from "../lib/archive-file";
 
 export function runReviewDeceased(argv: string[]): number {
   const flags = parseFlags(argv, {
@@ -69,32 +39,25 @@ export function runReviewDeceased(argv: string[]): number {
       .filter(Boolean),
   );
 
-  const archive = readJsonFile(flags.input) as PrivateArchive;
-  if (archive.kind !== "private-archive") {
-    throw new CliError(`Expected kind "private-archive" in ${flags.input}`);
-  }
+  const archive = readPrivateArchive(flags.input);
 
   const reviewedAt = new Date().toISOString();
   const deceasedIds = new Set<string>();
-  const hiddenLivingNames: string[] = [];
+  const hidden = new Set<string>();
 
   for (const p of archive.people) {
     if (consentIds.has(p.id)) {
       p.consentedForFamilyView = true;
     }
     const status = resolveLivingStatus(p, archive, referenceYear);
-    if (status === "deceased") {
-      deceasedIds.add(p.id);
-    } else if (!p.consentedForFamilyView) {
-      hiddenLivingNames.push(p.displayName, ...(p.nameVariants ?? []));
-      if (p.givenName && p.surname) hiddenLivingNames.push(`${p.givenName} ${p.surname}`);
-      if (p.givenName && p.maidenName) hiddenLivingNames.push(`${p.givenName} ${p.maidenName}`);
-    }
+    if (!p.restriction && status === "deceased") deceasedIds.add(p.id);
+    else if (p.restriction || !p.consentedForFamilyView) hidden.add(p.id);
   }
+  const hiddenLivingNames = collectProtectedLivingNames(archive.people, hidden);
 
   const cleanStamp = (raw?: string) => {
     if (!raw?.trim()) return undefined;
-    const scrubbed = scrubForPublicReview(raw, hiddenLivingNames);
+    const scrubbed = redactPii(raw, hiddenLivingNames).replace(/[ \t]{2,}/g, " ").trim();
     if (!scrubbed) return undefined;
     if (!scanTextForPii(scrubbed, hiddenLivingNames).clean) return undefined;
     return createReviewedText(scrubbed, reviewer, reviewedAt);
@@ -148,7 +111,7 @@ export function runReviewDeceased(argv: string[]): number {
   }
 
   for (const ev of archive.events) {
-    if (!ev.personIds.every((id) => deceasedIds.has(id))) continue;
+    if (ev.privateOnly || !ev.personIds.every((id) => deceasedIds.has(id))) continue;
     if (!ev.reviewedDescription && ev.privateDescription) {
       const rt = cleanStamp(ev.privateDescription);
       if (rt) {
@@ -159,7 +122,7 @@ export function runReviewDeceased(argv: string[]): number {
   }
 
   for (const m of archive.media) {
-    if (m.exifStripped === false) continue;
+    if (m.exifStripped !== true) continue;
     if (!m.mentions.length || !m.mentions.every((id) => deceasedIds.has(id))) continue;
     if (!m.reviewedCaption && m.privateCaption) {
       const rt = cleanStamp(m.privateCaption);

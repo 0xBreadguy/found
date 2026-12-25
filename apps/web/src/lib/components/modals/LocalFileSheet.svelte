@@ -21,9 +21,21 @@
 		picked = { name: file.name, size: file.size };
 		const ok = await archiveStore.loadLocalFile(file, { persistToOpfs: keep });
 		if (ok) {
-			ui.closePerson();
-			ui.toast(`Opened ${file.name} on this device`);
+			freshArchive();
+			const photos = archiveStore.bundle?.media.length ?? 0;
+			ui.toast(
+				keep && archiveStore.hasOpfsSaved && photos > 0
+					? `Opened ${file.name}. The tree is saved in this browser; its ${photos === 1 ? 'photograph stays' : `${photos} photographs stay`} with this tab only`
+					: `Opened ${file.name} on this device`
+			);
 		}
+	}
+
+	/** Selections and view filters that pointed into the previous archive. */
+	function freshArchive() {
+		ui.closePerson();
+		ui.ledgerTier = null;
+		ui.evidencePersonId = null;
 	}
 
 	function onDrop(event: DragEvent) {
@@ -37,7 +49,7 @@
 		const ok = await archiveStore.restoreFromOpfs();
 		if (ok) {
 			archiveStore.closeModal();
-			ui.closePerson();
+			freshArchive();
 			ui.toast('Restored the archive saved in this browser');
 		}
 	}
@@ -45,7 +57,7 @@
 	async function backToBundled() {
 		await archiveStore.loadDefaultBundle();
 		archiveStore.closeModal();
-		ui.closePerson();
+		freshArchive();
 	}
 </script>
 
@@ -118,6 +130,8 @@
 					<span class="keep-title">Keep a copy in this browser</span>
 					<span class="keep-sub">
 						Stored in the Origin Private File System: readable only by this site, on this device.
+						Photographs inside a <span class="num">.gdz</span> are not saved. They stay with this tab
+						and are gone when it closes.
 					</span>
 				</span>
 				<span class={['tag opfs-tag', archiveStore.opfsAvailable && 'tag--solid']}>

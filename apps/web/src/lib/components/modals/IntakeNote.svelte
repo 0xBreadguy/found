@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Icon from '../Icon.svelte';
 	import { intakeIsLive } from '$lib/ui/intake.svelte';
+	import { archiveStore } from '$lib/stores/archive.svelte';
 </script>
 
 <p class="note">
@@ -9,6 +10,13 @@
 		<span>
 			<strong>Family intake is live.</strong> What you send goes to a quarantined review queue. Nothing
 			is published until the archive keeper has checked it against the record.
+		</span>
+	{:else if archiveStore.sourceKind === 'local-file'}
+		<Icon name="lock" size={15} />
+		<span>
+			<strong>This tree is open from your device.</strong> Nothing is uploaded and nothing reaches
+			the hosted family archive. Your note is saved as a small receipt file here, for you to keep or
+			pass on.
 		</span>
 	{:else}
 		<Icon name="lock" size={15} />

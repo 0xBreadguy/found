@@ -293,6 +293,16 @@ export function hostOf(url: string | undefined): string {
 	}
 }
 
+/** The path of a URL, trimmed for display; empty when the text is not a URL. */
+export function pathOf(url: string | undefined, max = 34): string {
+	if (!url) return '';
+	try {
+		return new URL(url).pathname.slice(0, max);
+	} catch {
+		return '';
+	}
+}
+
 export function isUrl(text: string): boolean {
 	return /^https?:\/\//i.test(text.trim());
 }

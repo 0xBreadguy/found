@@ -6,6 +6,7 @@
  */
 
 import {
+  collectProtectedLivingNames,
   projectToPublicBundle,
   resolveLivingStatus,
   scanTextForPii,
@@ -33,15 +34,13 @@ function mask(text: string): string {
 
 /** Names that must not appear anywhere in the output under this policy. */
 function hiddenNames(archive: PrivateArchive, mode: ProjectionMode, referenceYear: number): string[] {
-  const names: string[] = [];
+  const hidden = new Set<string>();
   for (const person of archive.people) {
-    if (resolveLivingStatus(person, archive, referenceYear) === "deceased") continue;
-    if (mode === "family-passcode" && person.consentedForFamilyView === true) continue;
-    names.push(person.displayName, ...(person.nameVariants ?? []));
-    if (person.givenName && person.surname) names.push(`${person.givenName} ${person.surname}`);
-    if (person.givenName && person.maidenName) names.push(`${person.givenName} ${person.maidenName}`);
+    if (!person.restriction && resolveLivingStatus(person, archive, referenceYear) === "deceased") continue;
+    if (!person.restriction && mode === "family-passcode" && person.consentedForFamilyView === true) continue;
+    hidden.add(person.id);
   }
-  return names.filter((name) => name.trim().length > 0);
+  return collectProtectedLivingNames(archive.people, hidden);
 }
 
 /**

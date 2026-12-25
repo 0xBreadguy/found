@@ -31,7 +31,7 @@
 </script>
 
 <svelte:head>
-	<meta name="theme-color" content={archiveStore.theme === 'dark' ? '#0e0f11' : '#fbfaf8'} />
+	<meta name="theme-color" content={archiveStore.theme === 'dark' ? '#0d0f13' : '#fbfcfd'} />
 </svelte:head>
 
 {@render children()}

@@ -40,25 +40,87 @@ export function isAuthRequired(env: Env): boolean {
   return configuredPasscode(env) !== null;
 }
 
+export const MISCONFIGURED_MESSAGE = "This archive is configured as private but FAMILY_PASSCODE is not set.";
+
 /**
- * A deployment that declares a family-passcode bundle (which may name living,
- * consenting relatives) but has no passcode must not serve it publicly.
+ * A deployment that signals a private bundle (which may name living, consenting
+ * relatives) but has no passcode must not serve it publicly. Only
+ * "public-strict" counts as public, so a mistyped ARCHIVE_MODE fails closed.
  */
 export function isMisconfigured(env: Env): boolean {
-  return env.ARCHIVE_MODE?.trim().toLowerCase() === "family-passcode" && !isAuthRequired(env);
+  if (isAuthRequired(env)) return false;
+  const declaredPrivate = Boolean(env.ARCHIVE_MODE) && env.ARCHIVE_MODE?.trim().toLowerCase() !== "public-strict";
+  return declaredPrivate || Boolean(env.FAMILY_INVITE_TOKEN?.trim());
 }
 
-export async function checkPasscode(env: Env, candidate: unknown): Promise<boolean> {
-  const expected = configuredPasscode(env);
+async function matchesSecret(candidate: unknown, expected: string | null): Promise<boolean> {
   if (expected === null || typeof candidate !== "string") return false;
   const trimmed = candidate.trim();
   if (trimmed.length === 0 || trimmed.length > MAX_SECRET_LENGTH) return false;
   return verifySecret(trimmed, expected);
 }
 
-/** Invite links carry the family passcode as `?invite=<token>`. */
+export async function checkPasscode(env: Env, candidate: unknown): Promise<boolean> {
+  return matchesSecret(candidate, configuredPasscode(env));
+}
+
+/** `?invite=<token>`: FAMILY_INVITE_TOKEN when set, otherwise the family passcode. */
 export async function verifyInviteToken(env: Env, token: string | null): Promise<boolean> {
-  return checkPasscode(env, token);
+  return matchesSecret(token, env.FAMILY_INVITE_TOKEN?.trim() || configuredPasscode(env));
+}
+
+// --- Failed-attempt limiter ---
+
+export const MAX_FAILED_ATTEMPTS = 10;
+export const ATTEMPT_WINDOW_MS = 5 * 60 * 1000;
+const MAX_TRACKED_CLIENTS = 5_000;
+
+/** Failure times per client, oldest first. Per isolate, so it only supplements Cloudflare WAF rate limiting. */
+const failedAttempts = new Map<string, number[]>();
+
+/** Client IP, with IPv6 reduced to its /64 because one subscriber controls all of it. */
+function clientKey(request: Request): string {
+  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  if (!ip.includes(":")) return ip;
+  const [head = [], tail = []] = ip.split("::").map((part) => part.split(":").filter(Boolean));
+  const zeros = new Array<string>(Math.max(0, 8 - head.length - tail.length)).fill("0");
+  return [...head, ...zeros, ...tail].slice(0, 4).join(":");
+}
+
+export type AttemptResult = { ok: true } | { ok: false; retryAfterSeconds: number | null };
+
+/**
+ * Runs `verify` unless this client already failed MAX_FAILED_ATTEMPTS times in
+ * the window; `retryAfterSeconds` is set only when it was refused. The attempt
+ * is counted before awaiting and refunded on success, so parallel guesses
+ * cannot slip past the limit.
+ */
+export async function limitAttempts(
+  request: Request,
+  verify: () => Promise<boolean>,
+  nowMs: number = Date.now(),
+): Promise<AttemptResult> {
+  const key = clientKey(request);
+  const recent = (failedAttempts.get(key) ?? []).filter((at) => at > nowMs - ATTEMPT_WINDOW_MS);
+  const [oldest] = recent;
+  if (oldest !== undefined && recent.length >= MAX_FAILED_ATTEMPTS) {
+    return { ok: false, retryAfterSeconds: Math.max(1, Math.ceil((oldest + ATTEMPT_WINDOW_MS - nowMs) / 1000)) };
+  }
+
+  // Re-insert so the map stays ordered by latest attempt and evicts the stalest client.
+  failedAttempts.delete(key);
+  failedAttempts.set(key, [...recent, nowMs]);
+  if (failedAttempts.size > MAX_TRACKED_CLIENTS) {
+    const [stalest] = failedAttempts.keys();
+    if (stalest !== undefined) failedAttempts.delete(stalest);
+  }
+
+  if (!(await verify())) return { ok: false, retryAfterSeconds: null };
+  const counted = failedAttempts.get(key) ?? [];
+  const index = counted.indexOf(nowMs);
+  if (index !== -1) counted.splice(index, 1);
+  if (counted.length === 0) failedAttempts.delete(key);
+  return { ok: true };
 }
 
 // --- Signed session cookie ---

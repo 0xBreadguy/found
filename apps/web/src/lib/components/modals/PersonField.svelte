@@ -65,7 +65,7 @@
 
 <style>
 	.req {
-		color: var(--accent);
+		color: var(--danger);
 	}
 	.chosen {
 		border: 1px solid var(--line-strong);
@@ -111,7 +111,7 @@
 		overflow: hidden;
 	}
 	.picker-box.invalid {
-		border-color: var(--accent);
+		border-color: var(--danger);
 	}
 	.picker-box :global(.picker-list) {
 		max-height: 190px;

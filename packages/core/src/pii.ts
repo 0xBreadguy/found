@@ -1,3 +1,34 @@
+import type { PrivatePerson } from "./schema";
+
+export function collectProtectedLivingNames(people: PrivatePerson[], hiddenIds: Set<string>): string[] {
+  const names = new Set<string>();
+  function add(value: string) {
+    const name = value.normalize("NFKC").trim().replace(/\s+/g, " ");
+    if (!name || /^(?:unknown|unnamed|living relative|unnamed relative|\[unknown\])$/i.test(name)) return;
+    names.add(name);
+    const words = name.split(" ");
+    if (words.length >= 3) add(words[0] + " " + words.at(-1));
+  }
+  for (const p of people) {
+    if (!hiddenIds.has(p.id)) continue;
+    add(p.displayName);
+    for (const variant of p.nameVariants ?? []) add(variant);
+    if (p.givenName && p.surname) add(p.givenName + " " + p.surname);
+    if (p.givenName && p.maidenName) add(p.givenName + " " + p.maidenName);
+  }
+  return [...names];
+}
+
+// Fold only the vocabulary. A global /i would also make \p{Lu} match lowercase prose.
+const fold = (words: string) => words.replace(/[a-z]/g, (c) => "[" + c + c.toUpperCase() + "]");
+const prose = fold("at|in|on|of|to|by|for|and|or|from|with|near|around|about|until|before|after");
+const suffix = fold("street|avenue|ave|road|rd|boulevard|blvd|lane|ln|drive|dr|court|ct|way|circle|cir|terrace|ter|place|pl|parkway|pkwy|highway|hwy|trail|trl");
+export const streetAddressPattern = new RegExp(
+  "\\b\\d{1,6}[a-zA-Z]?\\s+(?!(?:" + prose + ")\\b)" +
+  "(?:[\\p{Lu}\\d][\\p{L}\\d.'’-]*\\s+){1,6}(?:" + suffix + "|[Ss][Tt](?!\\.\\s*\\p{Lu}))\\b\\.?",
+  "gu",
+);
+
 const patterns: [string, RegExp][] = [
   ["ssn", /\b\d{3}[-\s]\d{2}[-\s]\d{4}\b/g],
   ["ssn", /\b(?:ssn|social\s+security(?:\s*(?:no\.?|number|#))?)\s*[:#-]?\s*\d{9}\b/gi],
@@ -6,15 +37,12 @@ const patterns: [string, RegExp][] = [
     "phone",
     /(?<!\d)(?:\+?1[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?!\d)|\+\d{1,3}(?:[ .()-]*\d){7,14}\b/g,
   ],
-  [
-    "address",
-    /\b\d{1,6}[a-z]?\s+(?:[\p{L}\d.'’\-]+\s+){1,6}(?:street|st|avenue|ave|road|rd|boulevard|blvd|lane|ln|drive|dr|court|ct|way|circle|cir|terrace|ter|place|pl|parkway|pkwy|highway|hwy|trail|trl)\b\.?/giu,
-  ],
+  ["address", streetAddressPattern],
 ];
 function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
+  return s.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
 }
-export function scanner(livingNames: string[]) {
+function piiRules(livingNames: string[]) {
   const names = [...new Set(livingNames.map((n) => n.trim().normalize("NFKC")).filter(Boolean))];
   const rules = [...patterns];
   if (names.length) {
@@ -36,11 +64,46 @@ export function scanner(livingNames: string[]) {
       new RegExp("(?<![\\p{L}\\p{N}])(?:" + alternatives.join("|") + ")(?![\\p{L}\\p{N}])", "giu"),
     ]);
   }
+  return rules;
+}
+
+export function redactPii(text: string, livingNames: string[]): string {
+  const replacements: Record<string, string> = {
+    ssn: "[redacted-id]",
+    email: "[redacted-contact]",
+    phone: "[redacted-phone]",
+    address: "[street address omitted]",
+    living_name: "[living relative]",
+  };
+  let out = text.normalize("NFKC");
+  for (const [kind, pattern] of piiRules(livingNames)) out = out.replace(pattern, replacements[kind]!);
+  return out;
+}
+
+export function scanner(livingNames: string[]) {
+  const rules = piiRules(livingNames);
   return (text: string) => {
     const findings: { kind: string; match: string }[] = [];
-    const normalized = text.normalize("NFKC");
-    for (const [kind, pattern] of rules)
-      for (const match of normalized.matchAll(pattern)) findings.push({ kind, match: match[0] });
+    const raw = text.normalize("NFKC");
+    let normalized = raw;
+    // URL paths can hide protected names in percent escapes or plus-separated words.
+    if (/^https?:\/\//i.test(normalized)) {
+      try {
+        for (let i = 0; i < 3 && /%[0-9a-f]{2}/i.test(normalized); i++)
+          normalized = decodeURIComponent(normalized).normalize("NFKC");
+      } catch {
+        return { clean: false, findings: [{ kind: "invalid_url", match: text }] };
+      }
+      if (/%[0-9a-f]{2}/i.test(normalized))
+        return { clean: false, findings: [{ kind: "invalid_url", match: text }] };
+      normalized = normalized.replace(/[+/]/g, " ");
+    }
+    for (const [kind, pattern] of rules) {
+      const before = findings.length;
+      for (const match of raw.matchAll(pattern)) findings.push({ kind, match: match[0] });
+      if (normalized !== raw && findings.length === before)
+        for (const match of normalized.matchAll(pattern)) findings.push({ kind, match: match[0] });
+    }
     return { clean: !findings.length, findings };
   };
 }

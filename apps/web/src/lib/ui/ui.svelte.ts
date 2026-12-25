@@ -83,7 +83,9 @@ class UiState {
 	): void {
 		this.intake = context;
 		const status = archiveStore.intakeStatus;
-		if (status.intakeEnabled && status.authRequired && !status.authenticated) {
+		// A local file never reaches the hosted queue, so it needs no family passcode.
+		const hosted = status.intakeEnabled && archiveStore.sourceKind !== 'local-file';
+		if (hosted && status.authRequired && !status.authenticated) {
 			this.pendingModal = modal;
 			archiveStore.openModal('passcode');
 			return;

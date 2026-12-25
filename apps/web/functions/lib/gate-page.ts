@@ -3,11 +3,12 @@
  * external requests and a plain same-origin form POST to /api/auth/unlock.
  */
 
-export type GateNotice = "invalid_passcode" | "invalid_invite" | "misconfigured" | null;
+export type GateNotice = "invalid_passcode" | "invalid_invite" | "rate_limited" | "misconfigured" | null;
 
 const NOTICES: Record<Exclude<GateNotice, null>, string> = {
   invalid_passcode: "That passcode didn’t match. Check your invitation and try again.",
   invalid_invite: "That invitation link is no longer valid. Enter the passcode instead.",
+  rate_limited: "Too many attempts. Wait a few minutes, then try again.",
   misconfigured: "This archive is not available right now. Please let its owner know.",
 };
 
@@ -47,7 +48,9 @@ footer{margin-top:3.5rem;padding-top:1rem;border-top:1px solid var(--rule);font-
 @media (prefers-reduced-motion:reduce){main,.rule{animation:none}button span{transition:none}}
 `.trim();
 
-export function renderGatePage(options: { next?: string; notice?: GateNotice; status?: number } = {}): Response {
+export function renderGatePage(
+  options: { next?: string; notice?: GateNotice; status?: number; headers?: Record<string, string> } = {},
+): Response {
   const notice = options.notice ?? null;
   const locked = notice === "misconfigured";
   const noticeHtml = notice ? `<p class="notice" id="notice" role="alert">${escapeHtml(NOTICES[notice])}</p>` : "";
@@ -69,7 +72,7 @@ ${noticeHtml}
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
-<meta name="referrer" content="no-referrer">
+<meta name="referrer" content="same-origin">
 <title>Private family archive</title>
 <link rel="icon" href="/favicon.svg">
 <style>${STYLES}</style>
@@ -95,7 +98,9 @@ ${form}
       "X-Content-Type-Options": "nosniff",
       "X-Frame-Options": "DENY",
       "X-Robots-Tag": "noindex, nofollow",
-      "Referrer-Policy": "no-referrer",
+      // Not no-referrer: that makes browsers post the form with `Origin: null`, which unlock rejects.
+      "Referrer-Policy": "same-origin",
+      ...options.headers,
     },
   });
 }

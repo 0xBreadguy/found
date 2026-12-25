@@ -13,6 +13,8 @@
 
 	const status = $derived(archiveStore.intakeStatus);
 	const maxBytes = $derived(status.maxUploadBytes ?? 25 * 1024 * 1024);
+	/** One submission travels as a single request, so the files share one budget. */
+	const maxTotal = $derived(status.maxRequestBytes ?? 31 * 1024 * 1024);
 	const maxFiles = $derived(status.maxFiles ?? 8);
 	const accept = $derived(status.acceptedTypes?.join(',') ?? 'image/*,application/pdf');
 
@@ -41,20 +43,30 @@
 		return chosen && !list.includes(chosen) ? [chosen, ...list] : list;
 	});
 
-	const valid = $derived(title.trim() !== '' && notes.trim() !== '' && contributor.name.trim() !== '');
+	const totalBytes = $derived(files.reduce((sum, file) => sum + file.size, 0));
+	const valid = $derived(
+		title.trim() !== '' && notes.trim() !== '' && contributor.name.trim() !== '' && totalBytes <= maxTotal
+	);
 
 	function addFiles(list: FileList | null | undefined) {
 		if (!list) return;
 		const rejected: string[] = [];
 		const next = [...files];
+		let total = totalBytes;
 		for (const file of list) {
+			if (next.some((f) => f.name === file.name && f.size === file.size)) continue;
 			if (file.size > maxBytes) {
 				rejected.push(`${file.name} is larger than ${fmtBytes(maxBytes)}`);
 			} else if (next.length >= maxFiles) {
 				rejected.push(`Only ${maxFiles} files per submission`);
 				break;
-			} else if (!next.some((f) => f.name === file.name && f.size === file.size)) {
+			} else if (total + file.size > maxTotal) {
+				rejected.push(
+					`${file.name} would take this submission past ${fmtBytes(maxTotal)} in total; send it separately`
+				);
+			} else {
 				next.push(file);
+				total += file.size;
 			}
 		}
 		files = next;
@@ -126,7 +138,9 @@
 						Drop scans or photographs here, or
 						<button type="button" class="drop-pick" onclick={() => fileInput?.click()}>choose files</button>
 					</p>
-					<p class="drop-hint num">Images or PDF · up to {fmtBytes(maxBytes)} each · {maxFiles} files</p>
+					<p class="drop-hint num">
+						Images or PDF · up to {fmtBytes(maxBytes)} each · {maxFiles} files · {fmtBytes(maxTotal)} in total
+					</p>
 					<input
 						bind:this={fileInput}
 						type="file"
@@ -153,8 +167,14 @@
 							</li>
 						{/each}
 					</ul>
+					<p class={['total', totalBytes > maxTotal && 'over']} aria-live="polite">
+						<span class="total-track" aria-hidden="true">
+							<span style:width="{Math.min(100, (totalBytes / maxTotal) * 100)}%"></span>
+						</span>
+						<span class="num">{fmtBytes(totalBytes)} of {fmtBytes(maxTotal)}</span>
+					</p>
 				{/if}
-				{#if fileNote}<span class="hint accent">{fileNote}</span>{/if}
+				{#if fileNote}<span class="hint file-note" role="alert">{fileNote}</span>{/if}
 				{#if !intakeIsLive() && files.length > 0}
 					<span class="hint">The receipt lists these file names; send the originals alongside it.</span>
 				{/if}
@@ -233,7 +253,11 @@
 				</div>
 			</div>
 
-			{#if tried && !valid}
+			{#if tried && totalBytes > maxTotal}
+				<p class="form-error" role="alert">
+					These files come to {fmtBytes(totalBytes)}, over the {fmtBytes(maxTotal)} one submission can carry. Remove one and send it separately.
+				</p>
+			{:else if tried && !valid}
 				<p class="form-error" role="alert">Add a title, a short description and your name so the keeper can follow up.</p>
 			{/if}
 			{#if outcome && !outcome.ok}
@@ -306,6 +330,34 @@
 	.files .num {
 		font-size: 10.5px;
 		color: var(--ink-3);
+	}
+	.total {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding-top: 2px;
+		font-size: 10.5px;
+		color: var(--ink-3);
+	}
+	.total-track {
+		flex: 1;
+		height: 2px;
+		background: var(--line);
+	}
+	.total-track span {
+		display: block;
+		height: 100%;
+		background: var(--ink-2);
+		transition: width 200ms var(--ease);
+	}
+	.total.over {
+		color: var(--danger);
+	}
+	.total.over .total-track span {
+		background: var(--danger);
+	}
+	.file-note {
+		color: var(--danger);
 	}
 	.form-error {
 		justify-content: space-between;

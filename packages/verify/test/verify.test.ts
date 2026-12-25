@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { gzipSync } from "node:zlib";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import { checkCanaryBundle, distArgument } from "../src/canary-scan.ts";
 import { checkHeaders, findPrivateStrings, scanDist, SENTINELS } from "../src/dist-scan.ts";
 import { checkNVersion, runOracle } from "../src/n-version-oracle.ts";
@@ -65,14 +65,14 @@ describe("artifact scan", () => {
 
   const HEADERS = "/*\n  Content-Security-Policy: default-src 'self'\n";
   let next = 0;
-  function scan(files: Record<string, string | Uint8Array>) {
+  function scan(files: Record<string, string | Uint8Array>, options?: { allowFamilyBundle: boolean }) {
     const dir = join(root, String(next++));
     mkdirSync(dir);
     for (const [name, content] of Object.entries(files)) {
       mkdirSync(dirname(join(dir, name)), { recursive: true });
       writeFileSync(join(dir, name), content);
     }
-    return scanDist(dir);
+    return scanDist(dir, options);
   }
 
   test("a clean build passes", () => {
@@ -104,6 +104,31 @@ describe("artifact scan", () => {
     const found = findPrivateStrings("ssn 123-45-6789");
     expect(found).toEqual(["SSN-shaped number at offset 4"]);
     expect(findPrivateStrings("1908-06-17 and 12-123-45-67890")).toEqual([]);
+  });
+
+  test("rejects a family-passcode bundle unless the deploy is declared gated", () => {
+    const bundle = (mode: string) => JSON.stringify({ projectionMode: mode, people: [] }, null, 2);
+    const family = bundle("family-passcode");
+    for (const [name, content] of Object.entries({
+      "local-preview/published-bundle.json": family,
+      "nested.json": JSON.stringify({ data: { bundle: JSON.parse(family) } }),
+      "a.json.gz": gzipSync(family),
+      "a.json.br": brotliCompressSync(family),
+      "inlined.html": `<script type="application/json">${JSON.stringify({ body: family })}</script>`,
+    })) {
+      expect(scan({ _headers: HEADERS, [name]: content }).problems).toEqual([
+        `${name}: family-passcode bundle (--allow-family-bundle is only for gated deploys)`,
+      ]);
+      expect(scan({ _headers: HEADERS, [name]: content }, { allowFamilyBundle: true }).ok).toBe(true);
+    }
+    // The public bundle, and viewer code that merely knows the mode, both pass.
+    expect(
+      scan({
+        _headers: HEADERS,
+        "demo.json": bundle("public-strict"),
+        "a.js": 'b.projectionMode==="family-passcode"?"Family":"Public"',
+      }).problems
+    ).toEqual([]);
   });
 
   test("finds source maps", () => {

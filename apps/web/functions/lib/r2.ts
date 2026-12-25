@@ -203,6 +203,8 @@ interface KvStoredMeta {
   customMetadata?: Record<string, string>;
 }
 
+const KV_CURSOR = "kvp:";
+
 function kvAsBucket(kv: KVNamespaceLike): R2BucketLike {
   return {
     async put(key: string, value: ArrayBuffer | ArrayBufferView | string, options?: R2PutOptionsLike): Promise<R2ObjectLike> {
@@ -253,37 +255,47 @@ function kvAsBucket(kv: KVNamespaceLike): R2BucketLike {
         },
       };
     },
+    /**
+     * KV only lists flat keys, so prefixes are collapsed here and the cursor is
+     * our own: `kvp:<last returned entry>`. KV cannot start after a key, so each
+     * page rescans from the top (1,000 keys per call) and skips what was returned.
+     */
     async list(options?: R2ListOptionsLike) {
       const prefix = options?.prefix ?? "";
       const delimiter = options?.delimiter;
-      const page = await kv.list({ prefix, limit: 1000, cursor: options?.cursor });
+      const limit = options?.limit ?? 1000;
       const objects: R2ObjectLike[] = [];
-      const prefixSet = new Set<string>();
-      for (const k of page.keys) {
-        if (delimiter) {
-          const rest = k.name.slice(prefix.length);
-          const idx = rest.indexOf(delimiter);
-          if (idx !== -1) {
-            prefixSet.add(prefix + rest.slice(0, idx + delimiter.length));
+      const delimitedPrefixes: string[] = [];
+      let last = options?.cursor?.startsWith(KV_CURSOR) ? options.cursor.slice(KV_CURSOR.length) : "";
+      let kvCursor: string | undefined;
+      do {
+        const page = await kv.list({ prefix, limit: 1000, cursor: kvCursor });
+        for (const k of page.keys) {
+          const cut = delimiter ? k.name.indexOf(delimiter, prefix.length) : -1;
+          const isPrefix = delimiter !== undefined && cut !== -1;
+          const name = isPrefix ? k.name.slice(0, cut + delimiter.length) : k.name;
+          // Keys arrive sorted, so this skips earlier pages and repeats of the current prefix.
+          if (name <= last) continue;
+          if (objects.length + delimitedPrefixes.length >= limit) {
+            return { objects, delimitedPrefixes, truncated: true, cursor: KV_CURSOR + last };
+          }
+          last = name;
+          if (isPrefix) {
+            delimitedPrefixes.push(name);
             continue;
           }
+          const meta = (k.metadata ?? {}) as KvStoredMeta;
+          objects.push({
+            key: k.name,
+            size: meta.size ?? 0,
+            uploaded: meta.uploaded ? new Date(meta.uploaded) : undefined,
+            httpMetadata: { contentType: meta.contentType },
+            customMetadata: meta.customMetadata,
+          });
         }
-        const meta = (k.metadata ?? {}) as KvStoredMeta;
-        objects.push({
-          key: k.name,
-          size: meta.size ?? 0,
-          uploaded: meta.uploaded ? new Date(meta.uploaded) : undefined,
-          httpMetadata: { contentType: meta.contentType },
-          customMetadata: meta.customMetadata,
-        });
-      }
-      const delimitedPrefixes = [...prefixSet].sort().slice(0, options?.limit ?? prefixSet.size);
-      return {
-        objects,
-        delimitedPrefixes,
-        truncated: !page.list_complete,
-        cursor: page.list_complete ? undefined : page.cursor,
-      };
+        kvCursor = page.list_complete ? undefined : page.cursor;
+      } while (kvCursor);
+      return { objects, delimitedPrefixes, truncated: false };
     },
     async delete(keys: string | string[]) {
       const list = Array.isArray(keys) ? keys : [keys];

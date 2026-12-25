@@ -18,6 +18,7 @@
 		hostOf,
 		isPdf,
 		lifespan,
+		pathOf,
 		prettyCaption,
 		shortPlace,
 		sourceHeading
@@ -498,7 +499,7 @@
 								<span class="src-title">{sourceHeading(source.title, source.citation, source.url)}</span>
 								{#if source.url}
 									<a class="src-cite link num" href={source.url} target="_blank" rel="noopener noreferrer">
-										{hostOf(source.url)}{new URL(source.url).pathname.slice(0, 34)}
+										{hostOf(source.url)}{pathOf(source.url)}
 									</a>
 								{:else if source.citation !== source.title}
 									<span class="src-cite">{source.citation}</span>
@@ -740,7 +741,7 @@
 		border-left: 3px solid var(--accent);
 	}
 	.sig-card--2 {
-		border-left: 2px solid var(--accent-line);
+		border-left: 2px solid var(--accent-quiet);
 	}
 	.sig-reason {
 		font-size: 17px;

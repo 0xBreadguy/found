@@ -3,6 +3,8 @@ import {
   type EventKind,
   type PrivateArchive,
   type PrivatePerson,
+  type PrivateMediaItem,
+  type RelationshipKind,
   type PublishedBundle,
   type PrivateEvent,
   type PublicEvent,
@@ -32,8 +34,22 @@ const tags: Record<string, EventKind> = {
   IMMI: "migration",
   EVEN: "other",
 };
+const mediaTypes = new Map([
+  ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"], ["png", "image/png"],
+  ["webp", "image/webp"], ["gif", "image/gif"], ["tif", "image/tiff"],
+  ["tiff", "image/tiff"], ["pdf", "application/pdf"],
+]);
 const children = (line: Line, tag: string) => line.children.filter((c) => c.tag === tag);
 const field = (line: Line, tag: string) => children(line, tag)[0]?.value;
+function restriction(line: Line) {
+  for (const node of children(line, "RESN")) {
+    for (const part of node.value.split(",")) {
+      const value = part.trim().toUpperCase();
+      if (value === "CONFIDENTIAL" || value === "PRIVACY") return value;
+    }
+  }
+  return undefined;
+}
 function parseLines(text: string, warnings: string[]) {
   const roots: Line[] = [],
     stack: Line[] = [];
@@ -81,21 +97,49 @@ export function parseGedcomToArchive(
   const people = new Map<string, PrivatePerson>();
   const families = new Map<
     string,
-    { record?: Line; parents: Set<string>; children: Set<string> }
+    { record?: Line; parents: Set<string>; children: Map<string, RelationshipKind> }
   >();
   function family(ref: string) {
-    if (!families.has(ref)) families.set(ref, { parents: new Set(), children: new Set() });
+    if (!families.has(ref)) families.set(ref, { parents: new Set(), children: new Map() });
     return families.get(ref)!;
   }
   function notes(line: Line) {
-    return [...children(line, "NOTE"), ...children(line, "SNOTE")].map(
-      (n) => records.get(n.value)?.value ?? n.value,
-    );
+    return [...children(line, "NOTE"), ...children(line, "SNOTE")].flatMap((n) => {
+      const note = records.get(n.value) ?? n;
+      return restriction(n) || restriction(note) ? [] : [note.value];
+    });
+  }
+  const media = new Map<string, PrivateMediaItem>();
+  function linkMedia(node: Line, personId: string) {
+    const object = records.get(node.value.trim()) ?? node;
+    if (restriction(node) || restriction(object)) return;
+    for (const file of children(object, "FILE")) {
+      const src = file.value.trim();
+      if (!src || restriction(file)) continue;
+      let item = media.get(src);
+      if (!item) {
+        const ext = src.split(".").at(-1)!.toLowerCase();
+        const mimeType = mediaTypes.get(ext) ?? "application/octet-stream";
+        item = {
+          id: "media_" + (media.size + 1),
+          src,
+          category: mimeType.startsWith("image/") ? "portrait" : "document",
+          mimeType,
+          privateCaption: field(file, "TITL") || field(object, "TITL") || src.split(/[\\/]/).at(-1)!,
+          mentions: [],
+          exifStripped: false,
+        };
+        media.set(src, item);
+        archive.media.push(item);
+      }
+      if (!item.mentions.includes(personId)) item.mentions.push(personId);
+    }
   }
   const sources = new Map<string, string>();
   function cite(node: Line, ids: string[]) {
-    const refs = children(node, "SOUR").map((s) => {
+    const refs = children(node, "SOUR").flatMap((s) => {
       const record = records.get(s.value);
+      if (restriction(s) || (record && restriction(record))) return [];
       const title = (record && field(record, "TITL")) || s.value;
       const citation = [(record && field(record, "TEXT")) || title, field(s, "PAGE")]
         .filter(Boolean)
@@ -114,10 +158,11 @@ export function parseGedcomToArchive(
   }
   function event(line: Line, ids: string[]) {
     const kind = tags[line.tag]!;
-    const raw = field(line, "DATE"),
-      label = field(line, "PLAC");
+    const raw = field(line, "DATE")?.trim(),
+      label = field(line, "PLAC")?.trim();
     const date = raw ? parseFuzzyDate(raw) : undefined;
     const placeId = label ? place(label) : undefined;
+    const privateOnly = Boolean(restriction(line));
     const e: PrivateEvent = {
       id: "ev_" + (archive.events.length + 1),
       personIds: ids,
@@ -125,11 +170,12 @@ export function parseGedcomToArchive(
       date,
       placeId,
       placeLabel: label,
+      privateOnly: privateOnly || undefined,
       privateDescription:
-        [line.value === "Y" ? "" : line.value, ...notes(line)].filter(Boolean).join("\n") ||
+        [line.value.trim().toUpperCase() === "Y" ? "" : line.value, ...notes(line)].filter(Boolean).join("\n") ||
         undefined,
       epistemic: "documented",
-      sourceIds: cite(line, ids),
+      sourceIds: privateOnly ? undefined : cite(line, ids),
     };
     archive.events.push(e);
     return e;
@@ -149,6 +195,7 @@ export function parseGedcomToArchive(
         .slice(1)
         .map((n) => n.value.replaceAll("/", "").trim()),
       livingStatus: "unknown",
+      restriction: restriction(line) ?? children(line, "NAME").map(restriction).find(Boolean),
       sex: sex === "F" || sex === "M" ? sex : "U",
       epistemic: "documented",
       confidence: "medium",
@@ -160,10 +207,22 @@ export function parseGedcomToArchive(
     archive.probandId ||= p.id;
     p.sourceIds = cite(line, [p.id]);
     for (const node of line.children) {
-      if (node.tag === "FAMS") family(node.value).parents.add(p.id);
-      if (node.tag === "FAMC") family(node.value).children.add(p.id);
-      if (!Object.hasOwn(tags, node.tag) || node.value === "N") continue;
+      if (node.tag === "OBJE") linkMedia(node, p.id);
+      if (node.tag === "FAMS") family(node.value.trim()).parents.add(p.id);
+      if (node.tag === "FAMC") {
+        const links = family(node.value.trim()).children;
+        const pedigree = field(node, "PEDI")?.trim().toUpperCase();
+        if (pedigree === "ADOPTED") links.set(p.id, "adoptive_parent");
+        else if (pedigree === "STEP" || pedigree === "FOSTER") links.set(p.id, "step_parent");
+        else if (!links.has(p.id)) links.set(p.id, "biological_parent");
+      }
+      const value = node.value.trim().toUpperCase();
+      if (!Object.hasOwn(tags, node.tag) || value === "N") continue;
+      // An empty death event would itself be proof of death to the living solver.
+      if ((node.tag === "DEAT" || node.tag === "BURI") && value !== "Y" &&
+          !field(node, "DATE")?.trim() && !field(node, "PLAC")?.trim()) continue;
       const e = event(node, [p.id]);
+      if (e.privateOnly) continue;
       if (e.kind === "birth") {
         p.birth = e.date;
         p.birthPlaceId = e.placeId;
@@ -171,12 +230,11 @@ export function parseGedcomToArchive(
       if (e.kind === "death") {
         p.death = e.date;
         p.deathPlaceId = e.placeId;
-        p.livingStatus = "deceased";
       }
-      if (e.kind === "burial") {
-        p.burialPlaceId = e.placeId;
+      if (e.kind === "burial") p.burialPlaceId = e.placeId;
+      // Dated evidence must remain relative to the projection's reference year.
+      if ((e.kind === "death" || e.kind === "burial") && !e.date)
         p.livingStatus = "deceased";
-      }
       if (e.kind === "occupation") p.occupation = node.value;
     }
   }
@@ -185,15 +243,17 @@ export function parseGedcomToArchive(
     f.record = line;
     for (const child of line.children) {
       if (!["HUSB", "WIFE", "CHIL"].includes(child.tag)) continue;
-      const person = people.get(child.value);
-      if (person) (child.tag === "CHIL" ? f.children : f.parents).add(person.id);
-      else warnings.push("Missing individual " + child.value);
+      const person = people.get(child.value.trim());
+      if (!person) warnings.push("Missing individual " + child.value);
+      else if (child.tag !== "CHIL") f.parents.add(person.id);
+      else if (!f.children.has(person.id)) f.children.set(person.id, "biological_parent");
     }
   }
   for (const [ref, f] of families) {
     if (!f.record) warnings.push("Missing family record " + ref);
+    if (f.record && restriction(f.record)) continue;
     const pair = [...f.parents];
-    const marr = f.record && children(f.record, "MARR").find((n) => n.value !== "N");
+    const marr = f.record && children(f.record, "MARR").find((n) => !restriction(n) && n.value.trim().toUpperCase() !== "N");
     const marriage = marr && pair.length ? event(marr, pair) : undefined;
     if (pair.length >= 2)
       archive.relationships.push({
@@ -207,10 +267,10 @@ export function parseGedcomToArchive(
         sourceIds: marriage?.sourceIds,
       });
     for (const fromId of pair)
-      for (const toId of f.children)
+      for (const [toId, kind] of f.children)
         archive.relationships.push({
           id: "r_" + archive.relationships.length,
-          kind: "biological_parent",
+          kind,
           fromId,
           toId,
           epistemic: "documented",
@@ -243,29 +303,33 @@ export function exportArchiveToGedcom(data: PrivateArchive | PublishedBundle): s
           ? e.description
           : undefined;
     write(1, tag, tag === "OCCU" ? description : !e.date && !e.placeId ? "Y" : "");
+    if ("privateOnly" in e && e.privateOnly) write(2, "RESN", "PRIVACY");
     if (e.date) write(2, "DATE", e.date.raw);
     const label = e.placeLabel ?? places.get(e.placeId ?? "");
     if (label) write(2, "PLAC", label);
     if (description && tag !== "OCCU") write(2, "NOTE", description);
     cite(2, e.sourceIds);
   }
-  const families = new Map<string, { ref: string; parents: string[]; children: string[] }>();
+  const families = new Map<string, { ref: string; parents: string[]; children: Map<string, RelationshipKind> }>();
   function family(parents: string[]) {
     const key = JSON.stringify([...parents].sort());
     if (!families.has(key))
-      families.set(key, { ref: "@F" + (families.size + 1) + "@", parents, children: [] });
+      families.set(key, { ref: "@F" + (families.size + 1) + "@", parents, children: new Map() });
     return families.get(key)!;
   }
   for (const r of data.relationships)
     if (r.kind === "spouse" || r.kind === "partner") family([r.fromId, r.toId]);
   for (const p of data.people) {
-    const parents = data.relationships
-      .filter((r) => r.toId === p.id && r.kind === "biological_parent")
-      .map((r) => r.fromId);
-    if (parents.length) family(parents).children.push(p.id);
+    for (const kind of ["biological_parent", "adoptive_parent", "step_parent"] as const) {
+      const parents = data.relationships
+        .filter((r) => r.toId === p.id && r.kind === kind)
+        .map((r) => r.fromId);
+      if (parents.length) family(parents).children.set(p.id, kind);
+    }
   }
   for (const p of data.people) {
     lines.push("0 " + refs.get(p.id) + " INDI");
+    if ("restriction" in p && p.restriction) write(1, "RESN", p.restriction);
     write(
       1,
       "NAME",
@@ -298,7 +362,12 @@ export function exportArchiveToGedcom(data: PrivateArchive | PublishedBundle): s
     if ("summary" in p && p.summary) write(1, "NOTE", p.summary);
     cite(1, p.sourceIds);
     for (const f of families.values()) {
-      if (f.children.includes(p.id)) lines.push("1 FAMC " + f.ref);
+      const kind = f.children.get(p.id);
+      if (kind) {
+        lines.push("1 FAMC " + f.ref);
+        if (kind === "adoptive_parent") write(2, "PEDI", "ADOPTED");
+        if (kind === "step_parent") write(2, "PEDI", "STEP");
+      }
       if (f.parents.includes(p.id)) lines.push("1 FAMS " + f.ref);
     }
   }
@@ -331,7 +400,7 @@ export function exportArchiveToGedcom(data: PrivateArchive | PublishedBundle): s
         placeId: spouse.placeId,
         sourceIds: spouse.sourceIds,
       });
-    for (const id of f.children) lines.push("1 CHIL " + refs.get(id));
+    for (const id of f.children.keys()) lines.push("1 CHIL " + refs.get(id));
   }
   for (const s of data.sources) {
     lines.push("0 " + sources.get(s.id) + " SOUR");

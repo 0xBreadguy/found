@@ -16,9 +16,18 @@ import { onRequest as intakePull } from "../../../apps/web/functions/api/intake/
 import { onRequest as intakeStatus } from "../../../apps/web/functions/api/intake/status";
 import { onRequest as intakeSuggest } from "../../../apps/web/functions/api/intake/suggest";
 import { onRequest as intakeUpload } from "../../../apps/web/functions/api/intake/upload";
-import { SESSION_TTL_SECONDS, createSessionToken, safeNextPath, verifySecret, verifySessionToken } from "../../../apps/web/functions/lib/auth";
-import { MAX_UPLOAD_BYTES, parseInboxKey, sanitizeFilename, sniffAllowedMime } from "../../../apps/web/functions/lib/r2";
-import type { Env, PagesContext, PagesHandler } from "../../../apps/web/functions/types";
+import {
+  ATTEMPT_WINDOW_MS,
+  MAX_FAILED_ATTEMPTS,
+  SESSION_TTL_SECONDS,
+  createSessionToken,
+  limitAttempts,
+  safeNextPath,
+  verifySecret,
+  verifySessionToken,
+} from "../../../apps/web/functions/lib/auth";
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_REQUEST_BYTES, parseInboxKey, resolveIntakeBucket, sanitizeFilename, sniffAllowedMime } from "../../../apps/web/functions/lib/r2";
+import type { Env, KVNamespaceLike, PagesContext, PagesHandler } from "../../../apps/web/functions/types";
 import { pullIntake, type IntakeIndex } from "../src/commands/intake-pull";
 import { MockR2Bucket } from "./mock-r2";
 
@@ -61,6 +70,42 @@ function postJson(path: string, body: unknown, headers: Record<string, string> =
 
 function postForm(path: string, form: FormData, headers: Record<string, string> = {}): Request {
   return new Request(ORIGIN + path, { method: "POST", headers: { Origin: ORIGIN, ...headers }, body: form });
+}
+
+/** The gate page's form post, as a browser sends it. */
+function postGate(fields: Record<string, string>, headers: Record<string, string> = {}): Request {
+  return new Request(ORIGIN + "/api/auth/unlock", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: ORIGIN, ...headers },
+    body: new URLSearchParams(fields).toString(),
+  });
+}
+
+/** In-memory Workers KV: flat sorted keys, opaque cursors and a small page size so scans span pages. */
+function mockKv(pageSize: number): KVNamespaceLike & { values: Map<string, Uint8Array<ArrayBuffer>> } {
+  const values = new Map<string, Uint8Array<ArrayBuffer>>();
+  const metadata = new Map<string, Record<string, unknown>>();
+  return {
+    values,
+    async put(key, value, options) {
+      values.set(key, new Uint8Array(await new Response(value as string | ArrayBuffer | Uint8Array<ArrayBuffer>).arrayBuffer()));
+      metadata.set(key, options?.metadata ?? {});
+    },
+    async getWithMetadata<M>(key: string) {
+      return { value: values.get(key)?.slice().buffer ?? null, metadata: (metadata.get(key) as M | undefined) ?? null };
+    },
+    async list({ prefix = "", limit = 1000, cursor } = {}) {
+      if (cursor !== undefined && !/^opaque-\d+$/.test(cursor)) throw new Error("KV rejects cursors it did not issue");
+      const start = Number(cursor?.slice("opaque-".length) ?? 0);
+      const end = start + Math.min(limit, pageSize);
+      const names = [...values.keys()].filter((name) => name.startsWith(prefix)).sort();
+      const keys = names.slice(start, end).map((name) => ({ name, metadata: metadata.get(name) }));
+      return end < names.length ? { keys, list_complete: false, cursor: `opaque-${end}` } : { keys, list_complete: true };
+    },
+    async delete(key) {
+      values.delete(key);
+    },
+  };
 }
 
 async function sessionCookieFor(env: Env): Promise<string> {
@@ -144,7 +189,17 @@ describe("passcode middleware", () => {
       expect(ctx.passedThrough()).toBe(true);
     }
     // Look-alikes are not open.
-    for (const path of ["/api/intake/pull/extra", "/api/intake/status.json", "/favicon.svg/secret", "/api/authx/status"]) {
+    for (const path of [
+      "/api/intake/pull/extra",
+      "/api/intake/status.json",
+      "/favicon.svg/secret",
+      "/api/authx/status",
+      "/api/auth/other",
+      "/api/auth/%2e%2e/intake/upload",
+      "/api/auth/..%2fintake/upload",
+      "/demo/published-bundle.json%2f..%2Fserif.woff2",
+      "/demo/%2E%2e%5cserif.woff2",
+    ]) {
       const ctx = context(get(path), env);
       await middleware(ctx);
       expect(ctx.passedThrough()).toBe(false);
@@ -204,14 +259,74 @@ describe("passcode middleware", () => {
     }
   });
 
-  test("fails closed when ARCHIVE_MODE is family-passcode but no passcode is set", async () => {
-    const env: Env = { ARCHIVE_MODE: "family-passcode" };
-    const page = context(get("/"), env);
-    expect((await middleware(page)).status).toBe(503);
-    expect(page.passedThrough()).toBe(false);
-    const api = context(get("/api/intake/status"), env);
-    expect((await middleware(api)).status).toBe(503);
-    expect(api.passedThrough()).toBe(false);
+  test("never redirects off-site from a //host path", async () => {
+    const env: Env = { FAMILY_PASSCODE: PASSCODE };
+    const cookie = await sessionCookieFor(env);
+    for (const path of ["//evil.example/", "/\\evil.example/", "/.//evil.example/"]) {
+      const visitors: Record<string, string>[] = [{}, { Cookie: cookie }];
+      for (const headers of visitors) {
+        const response = await middleware(context(get(`${path}?invite=${PASSCODE}`, headers), env));
+        expect(response.status).toBe(302);
+        expect(response.headers.get("Location")).toBe("/");
+      }
+      expect(await (await middleware(context(get(path), env))).text()).toContain('name="next" value="/"');
+      const badInvite = context(get(`${path}?invite=wrong`, { "CF-Connecting-IP": "192.0.2.1" }), env);
+      expect(await (await middleware(badInvite)).text()).toContain('name="next" value="/"');
+    }
+  });
+
+  test("marks gated responses uncacheable and leaves public sites and fonts alone", async () => {
+    const env: Env = { FAMILY_PASSCODE: PASSCODE };
+    const asset = async (path: string, siteEnv: Env, headers: Record<string, string> = {}) => {
+      const ctx = context(get(path, headers), siteEnv);
+      ctx.next = async () =>
+        new Response(STATIC_BODY, { headers: { "Cache-Control": "public, max-age=31536000, immutable", Vary: "Accept-Encoding", ETag: '"a"' } });
+      return middleware(ctx);
+    };
+    const gated = await asset("/local-preview/published-bundle.json", env, { Cookie: await sessionCookieFor(env) });
+    expect(gated.status).toBe(200);
+    expect(gated.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(gated.headers.get("Vary")).toBe("Accept-Encoding, Cookie");
+    expect(gated.headers.get("ETag")).toBe('"a"');
+    expect(await gated.text()).toBe(STATIC_BODY);
+
+    expect((await asset("/demo/published-bundle.json", {})).headers.get("Cache-Control")).toContain("public");
+    expect((await asset("/_app/immutable/assets/serif.woff2", env)).headers.get("Cache-Control")).toContain("public");
+  });
+
+  test("FAMILY_INVITE_TOKEN replaces the passcode in invite links, and only there", async () => {
+    const env: Env = { FAMILY_PASSCODE: PASSCODE, FAMILY_INVITE_TOKEN: "invite-7d1f" };
+    const visit = (invite: string) => middleware(context(get(`/?invite=${invite}`, { "CF-Connecting-IP": "192.0.2.2" }), env));
+    const invited = await visit("invite-7d1f");
+    expect(invited.status).toBe(302);
+    const followed = context(get("/", { Cookie: invited.headers.get("Set-Cookie")!.split(";")[0]! }), env);
+    await middleware(followed);
+    expect(followed.passedThrough()).toBe(true);
+
+    expect((await visit(PASSCODE)).status).toBe(401);
+    expect((await call(authUnlock, postJson("/api/auth/unlock", { passcode: PASSCODE }), env)).status).toBe(200);
+    const tokenAsPasscode = postJson("/api/auth/unlock", { passcode: "invite-7d1f" }, { "CF-Connecting-IP": "192.0.2.2" });
+    expect((await call(authUnlock, tokenAsPasscode, env)).status).toBe(401);
+  });
+
+  test("fails closed without a passcode when anything declares the site private, typos included", async () => {
+    const privateEnvs: Env[] = [
+      ...["family-passcode", "family_passcode", "familypasscode", "public", "public_strict", " "].map((ARCHIVE_MODE) => ({ ARCHIVE_MODE })),
+      { FAMILY_INVITE_TOKEN: "invite-7d1f" },
+    ];
+    for (const env of privateEnvs) {
+      for (const path of ["/", "/api/intake/status"]) {
+        const ctx = context(get(path), env);
+        expect((await middleware(ctx)).status).toBe(503);
+        expect(ctx.passedThrough()).toBe(false);
+      }
+      expect((await call(authUnlock, postJson("/api/auth/unlock", { passcode: "x" }), env)).status).toBe(503);
+    }
+    for (const ARCHIVE_MODE of ["public-strict", "", undefined]) {
+      const ctx = context(get("/"), { ARCHIVE_MODE });
+      await middleware(ctx);
+      expect(ctx.passedThrough()).toBe(true);
+    }
   });
 });
 
@@ -240,27 +355,83 @@ describe("auth endpoints", () => {
   });
 
   test("unlock (gate form) redirects to a same-origin path only", async () => {
-    const form = (fields: Record<string, string>) =>
-      new Request(ORIGIN + "/api/auth/unlock", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: ORIGIN },
-        body: new URLSearchParams(fields).toString(),
-      });
-
-    const ok = await call(authUnlock, form({ passcode: PASSCODE, next: "/p/p_a4?view=map" }), env);
+    const ok = await call(authUnlock, postGate({ passcode: PASSCODE, next: "/p/p_a4?view=map" }), env);
     expect(ok.status).toBe(303);
     expect(ok.headers.get("Location")).toBe("/p/p_a4?view=map");
     expect(ok.headers.get("Set-Cookie")).toContain("found_session=v1.");
 
     for (const next of ["//evil.example", "https://evil.example/", "/\\evil.example", "javascript:alert(1)"]) {
-      const response = await call(authUnlock, form({ passcode: PASSCODE, next }), env);
+      const response = await call(authUnlock, postGate({ passcode: PASSCODE, next }), env);
       expect(response.headers.get("Location")).toBe("/");
     }
 
-    const bad = await call(authUnlock, form({ passcode: "nope", next: "/p/p_a4" }), env);
+    const bad = await call(authUnlock, postGate({ passcode: "nope", next: "/p/p_a4" }), env);
     expect(bad.status).toBe(401);
     expect(bad.headers.get("Set-Cookie")).toBeNull();
     expect(await bad.text()).toContain('role="alert"');
+  });
+
+  test("the gate page lets browsers send a real Origin, which unlock requires", async () => {
+    // Under no-referrer, browsers post the form with `Origin: null`.
+    const gate = await middleware(context(get("/"), env));
+    expect(gate.headers.get("Referrer-Policy")).toBe("same-origin");
+    expect(await gate.text()).toContain('<meta name="referrer" content="same-origin">');
+
+    expect((await call(authUnlock, postGate({ passcode: PASSCODE, next: "/" }), env)).status).toBe(303);
+    expect((await call(authUnlock, postGate({ passcode: PASSCODE, next: "/" }, { Origin: "null" }), env)).status).toBe(403);
+  });
+
+  test("ten failed attempts from one address lock unlock and invite links with 429", async () => {
+    const from = (ip: string) => ({ "CF-Connecting-IP": ip });
+    const ip = from("198.51.100.7");
+    // Successes are not counted, and failures are shared between both entry points.
+    for (let i = 0; i < 12; i++) {
+      expect((await call(authUnlock, postJson("/api/auth/unlock", { passcode: PASSCODE }, ip), env)).status).toBe(200);
+    }
+    // In parallel: guesses in flight together must not slip past the limit.
+    const statuses = await Promise.all(
+      Array.from({ length: 14 }, async (_, i) =>
+        i % 2 === 0
+          ? (await call(authUnlock, postJson("/api/auth/unlock", { passcode: `guess-${i}` }, ip), env)).status
+          : (await middleware(context(get(`/?invite=guess-${i}`, ip), env))).status,
+      ),
+    );
+    expect(statuses.filter((status) => status === 401)).toHaveLength(MAX_FAILED_ATTEMPTS);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(4);
+
+    // Locked out even with the right secret; a different address is not.
+    const blocked = await Promise.all([
+      call(authUnlock, postJson("/api/auth/unlock", { passcode: PASSCODE }, ip), env),
+      call(authUnlock, postGate({ passcode: PASSCODE, next: "/" }, ip), env),
+      middleware(context(get(`/?invite=${PASSCODE}`, ip), env)),
+    ]);
+    for (const response of blocked) {
+      expect(response.status).toBe(429);
+      expect(response.headers.get("Set-Cookie")).toBeNull();
+      const retryAfter = Number(response.headers.get("Retry-After"));
+      expect(retryAfter).toBeGreaterThan(0);
+      expect(retryAfter).toBeLessThanOrEqual(ATTEMPT_WINDOW_MS / 1000);
+    }
+    expect((await call(authUnlock, postJson("/api/auth/unlock", { passcode: PASSCODE }, from("198.51.100.8")), env)).status).toBe(200);
+
+    // A relative who is already signed in keeps access from that address.
+    const signedIn = context(get("/", { ...ip, Cookie: await sessionCookieFor(env) }), env);
+    await middleware(signedIn);
+    expect(signedIn.passedThrough()).toBe(true);
+  });
+
+  test("the attempt window slides, and an IPv6 /64 counts as one client", async () => {
+    const start = Date.now();
+    const attempt = (ip: string, atMs: number, ok = false) =>
+      limitAttempts(get("/", { "CF-Connecting-IP": ip }), async () => ok, start + atMs);
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS; i++) {
+      expect(await attempt(`2001:db8::${i + 1}`, i * 1000)).toEqual({ ok: false, retryAfterSeconds: null });
+    }
+    expect(await attempt("2001:db8:0:0:ffff::1", 60_000, true)).toEqual({ ok: false, retryAfterSeconds: 240 });
+    expect(await attempt("2001:db8:0:1::1", 60_000, true)).toEqual({ ok: true });
+    // Only the oldest failure has expired, so exactly one more guess is allowed.
+    expect(await attempt("2001:db8::1", ATTEMPT_WINDOW_MS)).toEqual({ ok: false, retryAfterSeconds: null });
+    expect(await attempt("2001:db8::1", ATTEMPT_WINDOW_MS)).toEqual({ ok: false, retryAfterSeconds: 1 });
   });
 
   test("unlock and logout reject cross-origin posts and non-POST methods", async () => {
@@ -298,6 +469,7 @@ describe("intake status", () => {
       authRequired: true,
       authenticated: true,
       maxUploadBytes: MAX_UPLOAD_BYTES,
+      maxRequestBytes: MAX_UPLOAD_REQUEST_BYTES,
     });
   });
 });
@@ -718,6 +890,61 @@ describe("owner pull", () => {
     } while (cursor !== undefined);
     expect(pages).toBe(2);
     expect(seen.size).toBe(32);
+  });
+});
+
+describe("KV fallback inbox", () => {
+  test("lists every prefix and object exactly once at any page size", async () => {
+    const kv = mockKv(3);
+    const bucket = resolveIntakeBucket({ INTAKE_KV: kv })!;
+    for (const key of ["in/a-b", "in/a/1", "in/a/2", "in/a/3", "in/a/4", "in/b", "in/b/1", "in/c/1", "in/z", "out/1"]) await bucket.put(key, "x");
+    for (const limit of [1, 2, 3, 5, 6, 100]) {
+      const prefixes: string[] = [];
+      const objects: string[] = [];
+      let cursor: string | undefined;
+      let pages = 0;
+      do {
+        const page = await bucket.list({ prefix: "in/", delimiter: "/", limit, cursor });
+        expect(page.objects.length + page.delimitedPrefixes.length).toBeLessThanOrEqual(limit);
+        prefixes.push(...page.delimitedPrefixes);
+        objects.push(...page.objects.map((object) => object.key));
+        expect(page.truncated).toBe(page.cursor !== undefined);
+        cursor = page.cursor;
+      } while (cursor !== undefined && ++pages < 20);
+      expect(prefixes).toEqual(["in/a/", "in/b/", "in/c/"]);
+      expect(objects).toEqual(["in/a-b", "in/b", "in/z"]);
+    }
+  });
+
+  // 1,000 is the real KV page: every key arrives at once and only our own limit paginates.
+  test.each([7, 1000])("found intake pull --ack retrieves all 30 submissions (KV page of %d)", async (pageSize) => {
+    const scratch = mkdtempSync(join(tmpdir(), "found-intake-kv-"));
+    try {
+      const kv = mockKv(pageSize);
+      const env: Env = { INTAKE_KV: kv, OWNER_PULL_TOKEN: OWNER_TOKEN };
+      const ids: string[] = [];
+      for (let i = 0; i < 30; i++) {
+        const form = uploadForm({ name: `scan-${i}.jpg`, type: "image/jpeg", data: JPEG }, { title: `Scan ${i}` });
+        ids.push(((await (await call(intakeUpload, postForm("/api/intake/upload", form), env)).json()) as { id: string }).id);
+      }
+      const viaHandler = (input: string, init?: RequestInit) => call(intakePull, new Request(input, init), env);
+      const options = { endpoint: ORIGIN, token: OWNER_TOKEN, outDir: scratch, ack: true, fetch: viaHandler, log: () => {} };
+
+      const first = await pullIntake(options);
+      expect(first.failed).toEqual([]);
+      expect(first.pulled.sort()).toEqual(ids.sort());
+      expect(first.acknowledged.sort()).toEqual(ids);
+      for (const id of ids) {
+        const stored = JSON.parse(new TextDecoder().decode(kv.values.get(`inbox/${id}/submission.json`))) as { status: string };
+        expect(stored.status).toBe("pulled");
+      }
+
+      // Submissions sent after 30 acknowledged ones are still reachable.
+      const late = await call(intakeDispute, postJson("/api/intake/dispute", { targetPersonId: "p_a2", reason: "Late.", submitterName: "Rory" }), env);
+      expect((await pullIntake(options)).pulled).toEqual([((await late.json()) as { id: string }).id]);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 });
 

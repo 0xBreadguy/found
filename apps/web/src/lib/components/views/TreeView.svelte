@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import type { EpistemicGrade, PublicPerson } from '@found/core/schema';
 	import Icon, { type IconName } from '../Icon.svelte';
 	import ConfidenceMeter from '../ConfidenceMeter.svelte';
@@ -556,6 +556,8 @@
 		if (animFrame) cancelAnimationFrame(animFrame);
 		animFrame = 0;
 	}
+	// A camera move still in flight must not keep writing state after the view is gone.
+	onDestroy(cancelAnim);
 
 	function moveTo(target: Cam, animate = true, duration = 450) {
 		cancelAnim();
@@ -1282,7 +1284,7 @@
 							<title>{v.name} · {v.gen} · {lifespan(v.node.person)} · {v.conf.tierLabel} ({v.conf.score})</title>
 						</path>
 						{#if v.tier === 2 && v.node.side !== 'root'}
-							<path class="rubric-arc" d={outerArc(v.node)} />
+							<path class="marquee-arc" d={outerArc(v.node)} />
 						{/if}
 					{/each}
 					{#each vnodes as v (v.id)}
@@ -1570,7 +1572,7 @@
 				<span class="legend-note">weak → verified</span>
 			</span>
 			<span class="legend-group">
-				<span class="kicker">Rubric · significance</span>
+				<span class="kicker">Blue · significance</span>
 				<span class="legend-tiers">
 					<TierMark tier={1} size={10} label="numeral" />
 					<TierMark tier={2} size={10} label="numeral" />
@@ -1596,7 +1598,7 @@
 		</ul>
 	{/if}
 	{#if tier2.list.length > 0}
-		<p class="kicker rail-tier accent">
+		<p class="kicker rail-tier">
 			<TierMark tier={2} size={10} /> Tier II · Turning points
 			<span class="num">{tier2.here}/{tier2.total}</span>
 		</p>
@@ -1866,12 +1868,12 @@
 		background: var(--sunken);
 		color: var(--ink-3);
 	}
-	/* Significance → the rubric. */
+	/* Significance → the blue. */
 	.node[data-tier='1'] {
 		box-shadow: inset 3px 0 0 var(--accent);
 	}
 	.node[data-tier='2'] {
-		box-shadow: inset 1.5px 0 0 var(--accent);
+		box-shadow: inset 1.5px 0 0 var(--accent-quiet);
 	}
 	.node.root {
 		background: var(--ink);
@@ -2119,7 +2121,7 @@
 		box-shadow: inset calc(3px / var(--k)) 0 0 var(--accent);
 	}
 	.world[data-zoom='compact'] .node[data-tier='2'] {
-		box-shadow: inset calc(1.5px / var(--k)) 0 0 var(--accent);
+		box-shadow: inset calc(1.5px / var(--k)) 0 0 var(--accent-quiet);
 	}
 
 	/* Semantic zoom · galaxy: every person is a block of ink; only the
@@ -2230,7 +2232,7 @@
 		stroke-dasharray: 3 2;
 		stroke: var(--ink-3);
 	}
-	.rubric-arc {
+	.marquee-arc {
 		fill: none;
 		stroke: var(--accent);
 		stroke-width: 2.5;
@@ -2585,7 +2587,7 @@
 		box-shadow: inset 3px 0 0 var(--accent);
 	}
 	.rung-card[data-tier='2'] {
-		box-shadow: inset 1.5px 0 0 var(--accent);
+		box-shadow: inset 1.5px 0 0 var(--accent-quiet);
 	}
 	.rung-card.root {
 		background: var(--root-ink);

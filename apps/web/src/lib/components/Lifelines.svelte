@@ -12,13 +12,29 @@
 	import TierMark from './TierMark.svelte';
 	import { archiveStore } from '$lib/stores/archive.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
-	import { cleanName, fmtInt, genLabel, lifespan, yearOf, type Tier } from '$lib/ui/format';
+	import { cleanName, genLabel, lifespan, yearOf, type Tier } from '$lib/ui/format';
 	import { confFor, sigFor } from '$lib/ui/research';
+
+	interface Props {
+		/**
+		 * The plate's upper-left corner that the page lays its masthead over, in
+		 * plate pixels. No name is placed inside it.
+		 */
+		reserve?: { w: number; h: number } | null;
+		/**
+		 * How many lives are drawn (0 when there are too few to make a picture).
+		 * The parent sizes the plate, and gives a small tree a shorter one.
+		 */
+		rows?: number;
+	}
+
+	let { reserve = null, rows = $bindable(0) }: Props = $props();
 
 	/**
 	 * Every dated life in the archive as one hairline on a shared time axis,
-	 * the earliest ancestor at the foot. The two channels of the design system
-	 * are the whole encoding: ink weight is confidence, rubric is significance.
+	 * the earliest ancestor at the foot, filling whatever plate it is given.
+	 * The two channels of the design system are the whole encoding: ink weight
+	 * is confidence, blue is historical significance.
 	 */
 	interface Life {
 		person: PublicPerson;
@@ -64,7 +80,9 @@
 		return out.sort((a, b) => b.order - a.order || b.to - a.to);
 	});
 	const count = $derived(lives.length);
-	const hasNotable = $derived(lives.some((life) => life.tier === 1 || life.tier === 2));
+	$effect(() => {
+		rows = count >= 3 ? count : 0;
+	});
 	const span = $derived.by<[number, number]>(() => {
 		let lo = Infinity;
 		let hi = -Infinity;
@@ -78,15 +96,14 @@
 	// --- Geometry ---
 
 	const PAD_TOP = 8;
-	const PAD_BOTTOM = 24;
-	/** Small trees keep hairline spacing instead of stretching five lives over the plate. */
-	const MAX_PITCH = 12;
+	const PAD_BOTTOM = 28;
+	/** A small tree keeps an open rhythm instead of stretching five lives over the plate. */
+	const MAX_PITCH = 22;
 	const STUB = 9;
 
 	let w = $state(0);
 	let h = $state(0);
 	const narrow = $derived(w < 640);
-	const wantHeight = $derived(Math.max(148, count * MAX_PITCH + PAD_TOP + PAD_BOTTOM));
 	const pitch = $derived(count ? Math.min(MAX_PITCH, (h - PAD_TOP - PAD_BOTTOM) / count) : 1);
 	const top0 = $derived(h - PAD_BOTTOM - count * pitch);
 	const weight = $derived(pitch >= 10 ? 2 : pitch >= 4.5 ? 1.5 : 1);
@@ -175,9 +192,12 @@
 			const [la, lb] = rowsNear(ly);
 			for (let k = la; k <= lb; k++) lead = Math.min(lead, x1(lives[k]!));
 			const lx = lead - offset;
-			const roomLeft = lx - 2;
+			// A name on the left must stop short of the masthead it would run under.
+			const mastheadW = reserve && ly - 14 < reserve.h ? reserve.w : 0;
+			const roomLeft = lx - 2 - mastheadW;
+			const rightClear = !reserve || ry - 14 >= reserve.h || rx >= reserve.w;
 
-			if (ry >= 11 && (roomRight >= need || roomRight >= roomLeft) && roomRight >= 72) {
+			if (rightClear && ry >= 11 && (roomRight >= need || roomRight >= roomLeft) && roomRight >= 72) {
 				out.push({ life, side: 'right', x0: x2(life), y0, lx: rx, ly: ry, max: roomRight, plain });
 				floorRight = ry - gap;
 			} else if (ly >= 11 && roomLeft >= 72) {
@@ -259,21 +279,8 @@
 
 {#if count >= 3}
 	<section class="lifelines" aria-label="Lifespans across the archive">
-		<header class="head">
-			<p class="kicker">
-				Lifelines&ensp;·&ensp;{fmtInt(count)} dated lives&ensp;·&ensp;<span class="num">{span[0]}–{span[1]}</span>
-			</p>
-			<p class="key" aria-hidden="true">
-				<span><i class="k k--strong"></i>Verified</span>
-				<span><i class="k k--weak"></i>Thin evidence</span>
-				<span><i class="k k--open"></i>One date known</span>
-				{#if hasNotable}<span><i class="k k--rubric"></i>Tier I · II</span>{/if}
-			</p>
-		</header>
-
 		<div
 			class={['plate', sweep && 'sweep']}
-			style:--want="{wantHeight}px"
 			bind:this={plateEl}
 			bind:clientWidth={w}
 			bind:clientHeight={h}
@@ -286,7 +293,7 @@
 					width={w}
 					height={h}
 					role="img"
-					aria-label="{count} dated lives from {span[0]} to {span[1]}, drawn as lines on a time axis with the earliest ancestor at the foot. Darker lines rest on stronger evidence; vermilion lines are tier I and II figures."
+					aria-label="{count} dated lives from {span[0]} to {span[1]}, drawn as lines on a time axis with the earliest ancestor at the foot. Darker lines rest on stronger evidence; blue lines are historically significant figures."
 					onpointerdown={(e) => (lastPointer = e.pointerType)}
 					onpointermove={(e) => {
 						if (e.pointerType === 'mouse') {
@@ -383,52 +390,16 @@
 {/if}
 
 <style>
+	/* Fills its nearest positioned ancestor. Absolute rather than height: 100%,
+	   which resolves to nothing inside a flex item of indefinite height. */
 	.lifelines {
-		padding-bottom: 6px;
+		position: absolute;
+		inset: 0;
 	}
-	.head {
-		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		flex-wrap: wrap;
-		gap: 6px 24px;
-		padding-bottom: 10px;
-	}
-	.key {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px 16px;
-		font-size: 11.5px;
-		color: var(--ink-3);
-	}
-	.key span {
-		display: inline-flex;
-		align-items: center;
-		gap: 7px;
-		white-space: nowrap;
-	}
-	.k {
-		display: block;
-		width: 18px;
-		height: 0;
-		border-top: 1.5px solid var(--ink);
-	}
-	.k--weak {
-		opacity: 0.26;
-	}
-	.k--open {
-		width: 16px;
-		border-top-style: dashed;
-		opacity: 0.6;
-	}
-	.k--rubric {
-		border-top: 2.5px solid var(--accent);
-	}
-
 	.plate {
 		position: relative;
 		width: 100%;
-		height: min(var(--want), clamp(240px, 40dvh, 400px));
+		height: 100%;
 		/* Callouts are clamped in script; this is the belt to those braces. Only the
 		   inline axis is clipped, so a tooltip may still rise above a shallow plate. */
 		overflow-x: clip;
@@ -447,7 +418,7 @@
 		stroke: var(--line);
 	}
 	.axis .base {
-		stroke: var(--ink);
+		stroke: var(--line-strong);
 	}
 	.axis text {
 		font-family: var(--font-mono);
@@ -462,9 +433,10 @@
 		stroke-width: var(--weight);
 		opacity: var(--o);
 	}
+	/* Tier II stays ink, at its own confidence weight, with only a breath of
+	   slate in it: findable on a second look, never competing with tier I. */
 	.lives .t2 {
-		stroke: var(--accent);
-		opacity: 0.62;
+		stroke: color-mix(in oklch, var(--accent-quiet) 55%, var(--ink));
 	}
 	.lives .t1 {
 		stroke: var(--accent);
@@ -472,6 +444,7 @@
 		opacity: 1;
 	}
 	.lives .on {
+		stroke: var(--accent-lit);
 		stroke-width: calc(var(--weight) + 2px);
 		opacity: 1;
 	}
@@ -617,9 +590,6 @@
 	}
 
 	@media (max-width: 899px) {
-		.plate {
-			height: min(var(--want), clamp(220px, 34dvh, 300px));
-		}
 		.marquee .who {
 			font-size: 15px;
 		}

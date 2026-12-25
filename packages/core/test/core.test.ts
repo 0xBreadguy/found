@@ -3,6 +3,7 @@ import {
   adaptGenealogySnapshot,
   auditArchive,
   calibrateUncertaintyKm,
+  collectProtectedLivingNames,
   computeContentHash,
   computeMigrationCorridors,
   createDemoArchive,
@@ -236,6 +237,29 @@ test("PII scanner recognizes private identifiers, streets, phones and literal Un
   expect(scanTextForPii("Born in 1890, moved in 1912.").clean).toBeTrue();
 });
 
+test("protected names include short forms, escape braces and ignore placeholder labels", () => {
+  const a = archive(
+    person("p", { displayName: "Mary Elizabeth Smith", nameVariants: ["Jane {Q}"] }),
+    person("q", { displayName: "Unknown", nameVariants: ["Unnamed", "Living Relative", "Unnamed Relative", "[Unknown]"] }),
+    person("h", { livingStatus: "deceased", publicSummary: reviewed("Mary Smith visited.") }),
+  );
+  const names = collectProtectedLivingNames(a.people, new Set(["p", "q"]));
+  expect(names).toEqual(["Mary Elizabeth Smith", "Mary Smith", "Jane {Q}"]);
+  expect(scanTextForPii("Jane {Q} and Smith, Mary", names).findings).toHaveLength(2);
+  a.title = "Unknown";
+  const b = projectToPublicBundle(a, strict);
+  expect(b.title).toBe("Unknown");
+  expect(b.people[2]?.summary).toBeUndefined();
+});
+
+test("street suffixes distinguish capitalized addresses from dates and saints", () => {
+  for (const prose of ["1842 at St. Mary's Church", "1842 in the town of St. Louis",
+    "1861 and fought all the way", "1842 Near Old Mill Road", "1842 Parish St. Louis"])
+    expect(scanTextForPii(prose).clean).toBeTrue();
+  for (const address of ["77 Birch Street", "42B North 3rd Ave.", "123 École RD", "8 St. Louis Way"])
+    expect(scanTextForPii(address).findings[0]?.kind).toBe("address");
+});
+
 test("whitelist projection excludes stale, unreviewed, indirect and nested leaks in both modes", () => {
   const secret = "Sensitive canary";
   const p = person("p", {
@@ -446,6 +470,78 @@ for (const version of ["5.5.1", "7.0"])
     );
     expect(parseGedcomToArchive("0 HEAD\n3 bad\n0 TRLR").warnings.length).toBeGreaterThan(0);
   });
+
+test("GEDCOM death and burial require affirmative evidence bounded by the reference year", () => {
+  for (const tag of ["DEAT", "BURI"]) {
+    for (const [detail, expected] of [
+      ["", false], ["   n  \n2 DATE 1900", false], ["\n2 DATE AFT 1910", false],
+      ["\n2 DATE 2070\n2 PLAC London", false], ["\n2 DATE uncertain", false],
+      ["  y ", true], ["\n2 PLAC Dublin", true], ["\n2 DATE 2026", true],
+    ] as const) {
+      const { archive: a } = parseGedcomToArchive("0 @I1@ INDI\n1 " + tag + detail);
+      expect(resolveLivingStatus(a.people[0]!, a, 2026) === "deceased").toBe(expected);
+      if (!detail || detail.includes("n  ")) expect(a.events).toHaveLength(0);
+      if (detail.includes("2026")) expect(resolveLivingStatus(a.people[0]!, a, 2025)).toBe("presumed_living");
+    }
+  }
+});
+
+test("GEDCOM keeps restrictions and non-biological parentage across a private round trip", () => {
+  for (const pedigree of ["ADOPTED", "STEP", "FOSTER"]) {
+    const { archive: a } = parseGedcomToArchive([
+      "0 @I1@ INDI", "1 NAME Iris /Vale/", "1 FAMC @F1@", "2 PEDI " + pedigree,
+      "1 BIRT", "2 DATE 1810", "1 RESN locked, confidential",
+      "0 @I2@ INDI", "1 NAME Alex /Hill/",
+      "0 @I3@ INDI", "1 NAME Morgan /Reed/", "1 DEAT Y", "1 RESN PRIVACY",
+      "0 @I4@ INDI", "1 NAME Jo /Lane/", "1 DEAT Y", "1 RESI", "2 RESN PRIVACY",
+      "2 PLAC Hidden Village", "0 @F1@ FAM", "1 HUSB @I2@", "1 CHIL @I1@",
+    ].join("\n"));
+    for (const data of [a, parseGedcomToArchive(exportArchiveToGedcom(a)).archive]) {
+      expect(data.relationships[0]?.kind).toBe(pedigree === "ADOPTED" ? "adoptive_parent" : "step_parent");
+      expect(resolveLivingStatus(data.people[1]!, data, 2026)).toBe("presumed_living");
+      data.subtitle = "Remembered by Iris Vale";
+      const b = projectToPublicBundle(data, strict);
+      expect(JSON.stringify(b)).not.toMatch(/Iris|Morgan|Hidden Village|1810/);
+      expect(b.people[3]?.displayName).toBe("Jo Lane");
+    }
+  }
+});
+
+test("GEDCOM links inline and shared photos without assuming permission or metadata removal", () => {
+  const { archive: a } = parseGedcomToArchive([
+    "0 @I1@ INDI", "1 DEAT Y", "1 OBJE", "2 FILE photos/one.jpg", "3 TITL Portrait",
+    "1 OBJE @O1@", "0 @I2@ INDI", "1 OBJE @O1@", "0 @O1@ OBJE", "1 FILE group.png",
+  ].join("\n"));
+  expect(a.media).toHaveLength(2);
+  expect(a.media[0]).toMatchObject({ src: "photos/one.jpg", mentions: ["p_I1"], privateCaption: "Portrait", mimeType: "image/jpeg", exifStripped: false });
+  expect(a.media[1]).toMatchObject({ mentions: ["p_I1", "p_I2"], mimeType: "image/png", exifStripped: false });
+  a.media[0]!.reviewedCaption = reviewed("Portrait");
+  for (const flag of [false, undefined, true]) {
+    a.media[0]!.exifStripped = flag;
+    expect(projectToPublicBundle(a, strict).media).toHaveLength(flag ? 1 : 0);
+  }
+});
+
+test("adapter keeps disputed vital records, URL secrets and children's births out of public data", () => {
+  const a = adaptGenealogySnapshot({ tickets: [
+    { id: "A1", name: "Mary Elizabeth Smith", birth: { date: "1800", grade: "candidate" },
+      death: { date: "2000", epistemic: "disputed" } },
+    { id: "A2", name: "Jo Hill", livingStatus: "deceased", sources: [
+      "https://example.org/register?token=secret#private",
+      { citation: "https://example.org/deed%3Ftoken=secret" },
+      { url: "https://example.org/Mary%20Smith?token=secret" },
+      { title: "Index", url: "https://example.org/Mary%2520Smith" },
+    ], events: [
+      { kind: "child_birth", date: "1999", place: "Secret Town" },
+      { kind: "other", description: "Birth of daughter", date: "1998", place: "Private City" },
+    ] },
+  ] });
+  expect(a.events.slice(0, 2).map((e) => e.epistemic)).toEqual(["candidate", "disputed"]);
+  expect(resolveLivingStatus(a.people[0]!, a, 2026)).toBe("presumed_living");
+  const b = projectToPublicBundle(a, strict);
+  expect(b.sources[0]).toMatchObject({ title: "https://example.org/register", citation: "https://example.org/register" });
+  expect(JSON.stringify(b)).not.toMatch(/token|#private|Mary|Smith|199[89]|Secret Town|Private City/);
+});
 
 test("adapter merges mixed waves, preserves conflicting evidence privately and matches all evidence prefixes", () => {
   const a = adaptGenealogySnapshot({

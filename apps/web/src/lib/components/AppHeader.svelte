@@ -25,14 +25,6 @@
 	let indicator = $state({ x: 0, w: 0 });
 	let indicatorReady = $state(false);
 
-	const sourceTag = $derived(
-		archiveStore.sourceKind === 'local-file'
-			? 'Local · on-device'
-			: archiveStore.sourceKind === 'family'
-				? 'Family preview'
-				: 'Demo archive'
-	);
-
 	function measure() {
 		const active = navEl?.querySelector<HTMLElement>('[aria-current="page"]');
 		if (!active) return;
@@ -65,10 +57,13 @@
 		</svg>
 		<span class="wordmark serif">Found</span>
 	</button>
-	<span class="source kicker" title={archiveStore.sourceLabel}>
-		{#if archiveStore.sourceKind === 'local-file'}<Icon name="lock" size={11} />{/if}
-		{sourceTag}
-	</span>
+	{#if archiveStore.sourceKind === 'local-file'}
+		<!-- The one state worth a mark: this tree is the reader's own file, not the family's. -->
+		<span class="local" title="{archiveStore.sourceLabel}. Open on this device only; nothing is uploaded.">
+			<Icon name="lock" size={12} />
+			<span class="sr-only">Local file, open on this device only</span>
+		</span>
+	{/if}
 
 	<nav class="nav" aria-label="Archive views" bind:this={navEl}>
 		{#each VIEWS as view (view.id)}
@@ -151,12 +146,13 @@
 		color: var(--ink);
 		padding-top: 2px;
 	}
-	.source {
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		padding-left: 14px;
-		border-left: 1px solid var(--line-strong);
+	.local {
+		display: inline-grid;
+		place-items: center;
+		width: 20px;
+		height: 20px;
+		margin-left: -6px;
+		color: var(--ink-3);
 		flex: none;
 	}
 
@@ -241,9 +237,6 @@
 	}
 
 	@media (max-width: 1180px) {
-		.source {
-			display: none;
-		}
 		.nav {
 			margin-left: 8px;
 		}
@@ -261,12 +254,6 @@
 		}
 		.mobile-only {
 			display: inline-grid;
-		}
-		.source {
-			display: inline-flex;
-			padding-left: 10px;
-			margin-left: 6px;
-			font-size: 9.5px;
 		}
 	}
 

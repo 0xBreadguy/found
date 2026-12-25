@@ -8,7 +8,7 @@
 
 import { readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { adaptGenealogySnapshot, resolveLivingStatus, type MediaCategory, type PrivateArchive } from "@found/core";
+import { adaptGenealogySnapshot, resolveLivingStatus, type MediaCategory } from "@found/core";
 import { CliError, isDirectory, listFiles, parseFlags, parseYear, readJsonFile, writeFileAtomic, writeJsonAtomic } from "../lib/cli-kit";
 import { evidenceSlots, prepareEvidence, sniffEvidenceType, typeFromExtension } from "../lib/evidence";
 
@@ -27,9 +27,6 @@ interface EvidenceEntry {
   category: MediaCategory;
   mimeType: string;
   verified: boolean;
-  /** `A<n>` slots from the filename prefix; the adapter maps them to permanent person ids. */
-  mentions: string[];
-  exifStripped: boolean;
 }
 
 function readTickets(source: string): unknown[] {
@@ -73,8 +70,6 @@ function inventoryEvidence(source: string): { entry: EvidenceEntry; absolutePath
         category: CATEGORY_BY_FOLDER[relative.split("/")[0] ?? ""] ?? "document",
         mimeType: sniffed ?? "application/octet-stream",
         verified: sniffed !== null && typeFromExtension(filename) === sniffed && slots.length > 0,
-        mentions: slots.map((slot) => `A${slot}`),
-        exifStripped: false,
       },
     };
   });
@@ -97,6 +92,7 @@ export function runImportGenealogy(argv: string[]): number {
   const evidence = inventoryEvidence(source);
   const snapshot = { title: flags.title, generatedAt: new Date().toISOString(), tickets, waveManifests };
 
+  const archive = adaptGenealogySnapshot({ ...snapshot, evidenceFiles: evidence.map((item) => item.entry) });
   const skipped: Record<string, number> = {};
   let copied = 0;
   if (flags["copy-evidence"] !== undefined) {
@@ -104,23 +100,22 @@ export function runImportGenealogy(argv: string[]): number {
     if (destination === join(source, "evidence") || destination.startsWith(join(source, "evidence") + "/")) {
       throw new CliError("--copy-evidence must not point inside the source evidence/ directory.");
     }
-    // First pass without media decides who is provably deceased; only their evidence is copied.
-    const people = adaptGenealogySnapshot(snapshot);
-    const deceasedSlots = new Set<number>();
-    for (const person of people.people) {
-      if (person.ahnentafel !== undefined && resolveLivingStatus(person, people, referenceYear) === "deceased") {
-        deceasedSlots.add(person.ahnentafel);
-      }
+    const mediaByPath = new Map(archive.media.map((m) => [m.src, m]));
+    const deceased = new Set<string>();
+    for (const person of archive.people) {
+      if (!person.restriction && resolveLivingStatus(person, archive, referenceYear) === "deceased")
+        deceased.add(person.id);
     }
     for (const item of evidence) {
+      const media = mediaByPath.get(item.entry.src);
       let reason: string | null = null;
       if (item.slots.length === 0) reason = "no_person_prefix";
-      else if (!item.slots.every((slot) => deceasedSlots.has(slot))) reason = "living_or_unknown_person";
+      else if (!media?.mentions.length || !media.mentions.every((id) => deceased.has(id))) reason = "living_or_unknown_person";
       else {
         const prepared = prepareEvidence(item.entry.src, new Uint8Array(readFileSync(item.absolutePath)));
         if (prepared.ok) {
           writeFileAtomic(join(destination, item.entry.src.slice("evidence/".length)), prepared.bytes);
-          item.entry.exifStripped = true;
+          media.exifStripped = true;
           copied++;
         } else reason = prepared.reason;
       }
@@ -128,7 +123,6 @@ export function runImportGenealogy(argv: string[]): number {
     }
   }
 
-  const archive: PrivateArchive = adaptGenealogySnapshot({ ...snapshot, evidenceFiles: evidence.map((item) => item.entry) });
   writeJsonAtomic(flags.out, archive);
 
   console.log(`Imported ${tickets.length} tickets and ${waveManifests.length} wave manifests from ${flags.source}`);

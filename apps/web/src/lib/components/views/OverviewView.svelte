@@ -4,7 +4,7 @@
 	import Lifelines from '../Lifelines.svelte';
 	import Portrait from '../Portrait.svelte';
 	import TierMark from '../TierMark.svelte';
-	import { archiveStore } from '$lib/stores/archive.svelte';
+	import { archiveStore, type ActiveView } from '$lib/stores/archive.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
 	import {
 		GRADE_LABEL,
@@ -18,72 +18,88 @@
 		shortPlace,
 		type Tier
 	} from '$lib/ui/format';
-	import { confFor } from '$lib/ui/research';
 	import { getPrimaryPortrait } from '$lib/ui/portraits.svelte';
 	import type { EpistemicGrade } from '@found/core/schema';
-
-	const TIERS: Tier[] = [1, 2, 3, 4];
 
 	const bundle = $derived(archiveStore.bundle!);
 	const ov = $derived(archiveStore.overview!);
 	const sig = $derived(archiveStore.significanceHierarchy);
 
-	const countries = $derived(ov.topCountries.filter((c) => c.country.toLowerCase() !== 'unknown'));
-	const tier1 = $derived(sig?.byTier.tier1 ?? []);
-	const tier2 = $derived(sig?.byTier.tier2 ?? []);
-	const tierCounts = $derived<Record<Tier, number>>({
-		1: sig?.byTier.tier1.length ?? 0,
-		2: sig?.byTier.tier2.length ?? 0,
-		3: sig?.byTier.tier3.length ?? 0,
-		4: sig?.byTier.tier4.length ?? 0
+	// --- Masthead ---
+
+	const lede = $derived.by(() => {
+		const people = `${fmtInt(ov.totalPeople)} ${ov.totalPeople === 1 ? 'person' : 'people'}`;
+		const depth = ov.maxGeneration > 1 ? ` across ${ov.maxGeneration} generations` : '';
+		const proven = ov.verifiedOrDocumentedCount;
+		const urgent = ov.highPriorityMysteryCount;
+		const second =
+			proven > 0 && urgent > 0
+				? `${fmtInt(proven)} rest on named records; ${fmtInt(urgent)} urgent ${urgent === 1 ? 'question remains' : 'questions remain'} open.`
+				: proven > 0
+					? `${fmtInt(proven)} rest on named records.`
+					: urgent > 0
+						? `${fmtInt(urgent)} urgent ${urgent === 1 ? 'question remains' : 'questions remain'} open.`
+						: '';
+		return [`${people}${depth}.`, second];
 	});
 
-	const journeys = $derived(rankJourneys(archiveStore.corridors).slice(0, 6));
-	const maxKm = $derived(Math.max(1, ...journeys.map((c) => c.distanceKm)));
-	const mysteries = $derived(archiveStore.mysteriesView?.highPriority.slice(0, 4) ?? []);
+	/** The masthead's footprint over the plate, so no lifeline label runs under it. */
+	const PLATE_TOP = 28;
+	let lifelineRows = $state(0);
+	const lifelinesDrawn = $derived(lifelineRows > 0);
+	let introW = $state(0);
+	let introH = $state(0);
+	const reserve = $derived(
+		ui.isMobile || introW === 0 ? null : { w: introW + 28, h: Math.max(0, introH - PLATE_TOP) + 14 }
+	);
+	const hasNotable = $derived((sig?.byTier.tier1.length ?? 0) > 0);
+
+	// --- Band 1: evidence & significance ---
 
 	const gradeTotal = $derived(Math.max(1, ov.byEpistemic.reduce((sum, g) => sum + g.count, 0)));
+	const countries = $derived(
+		ov.topCountries.filter((c) => c.country.toLowerCase() !== 'unknown').length
+	);
 
-	/** Per generation: how many people stand on strong evidence (4–5 bars). */
-	const generations = $derived.by(() => {
-		const rows = new Map<number, { generation: number; total: number; strong: number; marquee: number }>();
-		for (const person of bundle.people) {
-			if (person.generation === undefined) continue;
-			let row = rows.get(person.generation);
-			if (!row) {
-				row = { generation: person.generation, total: 0, strong: 0, marquee: 0 };
-				rows.set(person.generation, row);
-			}
-			row.total += 1;
-			if (!person.isRedactedPlaceholder && confFor(person).bars >= 4) row.strong += 1;
-			if (sig?.byPersonId.get(person.id)?.tier === 1) row.marquee += 1;
-		}
-		return [...rows.values()].sort((a, b) => a.generation - b.generation);
+	const figures = $derived<Array<{ value: string; label: string; view?: ActiveView }>>(
+		[
+			{ value: fmtInt(ov.totalPeople), label: 'people', view: 'ledger' as const },
+			{ value: String(ov.maxGeneration), label: 'generations', view: 'tree' as const },
+			{ value: String(countries), label: 'countries', view: 'map' as const },
+			{ value: fmtInt(ov.sourceCount), label: 'sources' },
+			{ value: fmtInt(ov.mediaCount), label: 'records', view: 'evidence' as const },
+			{ value: fmtInt(ov.mysteryCount), label: 'mysteries', view: 'mysteries' as const }
+		].filter((figure) => figure.value !== '0')
+	);
+
+	const TIERS: Tier[] = [1, 2, 3, 4];
+	const TIER_TAB: Record<Tier, string> = { 1: 'Marquee', 2: 'Turning points', 3: 'Anchors', 4: 'Frontiers' };
+	const tierNodes = $derived<Record<Tier, NonNullable<typeof sig>['byTier']['tier1']>>({
+		1: sig?.byTier.tier1 ?? [],
+		2: sig?.byTier.tier2 ?? [],
+		3: sig?.byTier.tier3 ?? [],
+		4: sig?.byTier.tier4 ?? []
 	});
-	const genMax = $derived(Math.max(1, ...generations.map((g) => g.total)));
+	let pickedTier = $state<Tier | null>(null);
+	/** Opens on the marquee; an archive without one opens on its first tier that has people. */
+	const tier = $derived<Tier>(
+		pickedTier !== null && tierNodes[pickedTier].length > 0
+			? pickedTier
+			: (TIERS.find((t) => tierNodes[t].length > 0) ?? 1)
+	);
+	const shown = $derived(tierNodes[tier].slice(0, ui.isMobile ? 4 : tier === 1 ? 5 : 6));
+	const hasSignificance = $derived(TIERS.some((t) => tierNodes[t].length > 0));
 
-	const generatedLabel = $derived.by(() => {
-		const date = new Date(bundle.generatedAt);
-		if (Number.isNaN(date.getTime())) return '';
-		return date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-	});
-
-	const telemetry = $derived([
-		{ label: 'People', value: fmtInt(ov.totalPeople), note: `${fmtInt(ov.livingRedactedCount)} living, protected` },
-		{ label: 'Generations', value: String(ov.maxGeneration), note: 'deepest line' },
-		{
-			label: 'Span',
-			value: ov.earliestYear !== undefined ? `${ov.earliestYear}–${ov.latestYear}` : '—',
-			note:
-				ov.earliestYear !== undefined && ov.latestYear !== undefined
-					? `${fmtInt(ov.latestYear - ov.earliestYear)} years`
-					: 'undated'
-		},
-		{ label: 'Countries', value: String(countries.length), note: countries.slice(0, 3).map((c) => c.country).join(' · ') },
-		{ label: 'Sources', value: fmtInt(ov.sourceCount), note: `${fmtInt(ov.eventCount)} dated events` },
-		{ label: 'Evidence', value: fmtInt(ov.mediaCount), note: 'scans & photographs' },
-		{ label: 'Open mysteries', value: fmtInt(ov.mysteryCount), note: `${fmtInt(ov.highPriorityMysteryCount)} high priority` }
-	]);
+	function onTierKey(event: KeyboardEvent) {
+		const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+		if (!step) return;
+		const live = TIERS.filter((t) => tierNodes[t].length > 0);
+		const next = live[(live.indexOf(tier) + step + live.length) % live.length];
+		if (next === undefined) return;
+		event.preventDefault();
+		pickedTier = next;
+		(event.currentTarget as HTMLElement).querySelector<HTMLElement>(`[data-tier="${next}"]`)?.focus();
+	}
 
 	function filterByGrade(grade: EpistemicGrade) {
 		archiveStore.clearFilters();
@@ -92,321 +108,249 @@
 		ui.go('ledger');
 	}
 
-	function ledgerForTier(tier: Tier) {
+	function ledgerForTier(which: Tier) {
 		archiveStore.clearFilters();
-		ui.ledgerTier = tier;
+		ui.ledgerTier = which;
 		ui.go('ledger');
 	}
 
-	function helpSolve(personId: string, mysteryId: string) {
-		ui.openIntake('submit-document', { personId, mysteryId });
-	}
+	// --- Band 2: corridors & mysteries ---
+
+	const journeys = $derived(rankJourneys(archiveStore.corridors).slice(0, ui.isMobile ? 4 : 5));
+	const maxKm = $derived(Math.max(1, ...journeys.map((c) => c.distanceKm)));
+	const mysteries = $derived(
+		archiveStore.mysteriesView?.highPriority.slice(0, ui.isMobile ? 3 : 4) ?? []
+	);
 </script>
 
 <div class="overview scroll-y view-in">
-	<div class="page">
-		<!-- Masthead -->
+	<!-- Above the fold: the whole archive on one time axis, with the masthead in its open corner. -->
+	<div class={['fold', !lifelinesDrawn && 'bare']} style:--rows={lifelineRows}>
 		<section class="hero">
-			<div class="hero-copy">
-				<p class="kicker stage-in" style:--stage="0">
-					Research index{#if generatedLabel}&ensp;·&ensp;Compiled {generatedLabel}{/if}&ensp;·&ensp;{bundle.projectionMode ===
-					'public-strict'
-						? 'Public projection'
-						: 'Family projection'}
+			<div class="plate"><Lifelines {reserve} bind:rows={lifelineRows} /></div>
+			<div class="intro" bind:clientWidth={introW} bind:clientHeight={introH}>
+				<h1 class="stage-in" style:--stage="0">{ov.title}</h1>
+				<p class="lede serif stage-in" style:--stage="1">
+					{lede[0]}{#if lede[1]} <span class="lede-2">{lede[1]}</span>{/if}
 				</p>
-				<h1 class="display stage-in" style:--stage="1">{ov.title}</h1>
-				<p class="lede serif stage-in" style:--stage="2">
-					{fmtInt(ov.totalPeople)} people across {ov.maxGeneration} generations and {countries.length}
-					countries{#if ov.earliestYear !== undefined}, traced from {ov.earliestYear} to {ov.latestYear}{/if}.
-					<span class="lede-2">
-						{Math.round(ov.verifiedRatio * 100)}% of the tree rests on verified or documented records;
-						{fmtInt(ov.mysteryCount)} questions remain open.
-					</span>
-				</p>
-				<div class="hero-actions stage-in" style:--stage="3">
+				<div class="cta stage-in" style:--stage="2">
 					<button type="button" class="btn btn--primary btn--lg" onclick={() => ui.go('tree')}>
 						Explore the tree
-						<Icon name="arrow-right" size={15} />
 					</button>
-					<button type="button" class="btn btn--lg" onclick={() => ui.go('map')}>
-						<Icon name="globe" size={15} />
-						Open the atlas
+					<button type="button" class="btn btn--lg" onclick={() => ui.openIntake('submit-document')}>
+						Contribute a document
 					</button>
 				</div>
 			</div>
+		</section>
 
-			<!-- Priority 1: confidence, stated before anything else -->
-			<aside class="strength stage-in" style:--stage="2" aria-label="Evidence strength across the archive">
-				<div class="strength-head">
-					<p class="kicker">Evidence strength</p>
-					<p class="kicker">{fmtInt(gradeTotal)} people</p>
-				</div>
-				<div class="strength-bar" role="img" aria-label="Share of people by epistemic grade">
+		{#if lifelinesDrawn}
+			<p class="key" aria-hidden="true">
+				<span><i class="ln"></i>One life each, birth to death</span>
+				<span class="weights"><i></i><i></i><i></i>Darker is better proven</span>
+				{#if hasNotable}<span><i class="ln ln--blue"></i>Historically significant</span>{/if}
+			</p>
+		{/if}
+	</div>
+
+	<div class="bands">
+		<!-- Band 1: how sure we are, and who matters -->
+		<section class="band">
+			<div class="col">
+				<header class="head">
+					<h2>Evidence</h2>
+					<p class="head-note">
+						<span class="num">{Math.round(ov.verifiedRatio * 100)}%</span> verified or documented
+					</p>
+				</header>
+
+				<div class="grade-bar">
 					{#each ov.byEpistemic as row (row.grade)}
-						{#if row.count > 0}
-							<span data-grade={row.grade} style:flex-grow={row.count}></span>
-						{/if}
+						<button
+							type="button"
+							data-grade={row.grade}
+							style:flex-grow={row.count}
+							title="{GRADE_LABEL[row.grade]} · {fmtInt(row.count)}"
+							aria-label="{GRADE_LABEL[row.grade]}: {fmtInt(row.count)} people. Show them in the ledger"
+							onclick={() => filterByGrade(row.grade)}
+						></button>
 					{/each}
 				</div>
-				<ul class="strength-list">
+				<ul class="grades">
 					{#each ov.byEpistemic as row (row.grade)}
 						<li>
-							<button type="button" class="strength-row" onclick={() => filterByGrade(row.grade)}>
+							<button type="button" class="grade" title={GRADE_NOTE[row.grade]} onclick={() => filterByGrade(row.grade)}>
 								<span class="swatch" data-grade={row.grade}></span>
-								<span class="strength-name">
-									<span class="g-label">{GRADE_LABEL[row.grade]}</span>
-									<span class="g-note">{GRADE_NOTE[row.grade]}</span>
-								</span>
-								<span class="num g-count">{fmtInt(row.count)}</span>
-								<span class="num g-pct">{Math.round((row.count / gradeTotal) * 100)}%</span>
+								<span class="grade-name">{GRADE_LABEL[row.grade]}</span>
+								<span class="grade-note truncate">{GRADE_NOTE[row.grade]}</span>
+								<span class="num grade-n">{fmtInt(row.count)}</span>
+								<span class="num grade-pct">{Math.round((row.count / gradeTotal) * 100)}%</span>
 							</button>
 						</li>
 					{/each}
 				</ul>
-			</aside>
-		</section>
 
-		<!-- The archive at a glance: every dated life on one time axis -->
-		<Lifelines />
-
-		<!-- Telemetry -->
-		<section class="telemetry stage-in" style:--stage="4" aria-label="Archive telemetry">
-			{#each telemetry as cell (cell.label)}
-				<div class="cell">
-					<span class="kicker">{cell.label}</span>
-					<span class="num cell-value">{cell.value}</span>
-					<span class="cell-note truncate">{cell.note}</span>
-				</div>
-			{/each}
-		</section>
-
-		<!-- Priority 2: hierarchy of significance -->
-		<section class="block significance">
-			<div class="section-head">
-				<h2>Hierarchy of significance</h2>
-				<span class="kicker">Four tiers · rubricated in order of note</span>
-			</div>
-
-			<div class="sig-grid">
-				<ol class="ladder" aria-label="Significance tiers">
-					{#each TIERS as tier (tier)}
+				<ul class="figures">
+					{#each figures as figure (figure.label)}
 						<li>
-							<button type="button" class="rung rung--{tier}" onclick={() => ledgerForTier(tier)}>
-								<span class="rung-top">
-									<TierMark {tier} size={12} label="numeral" />
-									<span class="num rung-count">{fmtInt(tierCounts[tier])}</span>
+							{#if figure.view}
+								<button type="button" class="figure" onclick={() => figure.view && ui.go(figure.view)}>
+									<span class="figure-n">{figure.value}</span>
+									<span class="figure-l">{figure.label}</span>
+								</button>
+							{:else}
+								<span class="figure">
+									<span class="figure-n">{figure.value}</span>
+									<span class="figure-l">{figure.label}</span>
 								</span>
-								<span class="rung-name">{TIER_META[tier].plural}</span>
-								<span class="rung-note">{TIER_META[tier].note}</span>
-							</button>
+							{/if}
 						</li>
 					{/each}
-				</ol>
-
-				<div class="sig-main">
-					{#if tier1.length > 0}
-						<p class="kicker tier-kicker accent">
-							<TierMark tier={1} size={10} /> Tier I · Marquee historical figures
-						</p>
-						<ol class="marquee">
-							{#each tier1 as node, i (node.person.id)}
-								{const portrait = $derived(getPrimaryPortrait(node.person.id, bundle))}
-								<li>
-									<button
-										type="button"
-										class="marquee-row"
-										onclick={() => ui.openPerson(node.person.id, { expand: true })}
-									>
-										<span class="num marquee-n">{String(i + 1).padStart(2, '0')}</span>
-										<span class="marquee-id">
-											{#if portrait}<Portrait item={portrait} size={60} />{/if}
-											<span class="marquee-body">
-												<span class="marquee-name serif">{cleanName(node.person.displayName)}</span>
-												<span class="marquee-reason">{node.reason}</span>
-											</span>
-										</span>
-										<span class="marquee-meta">
-											<span class="num marquee-life">
-												{genLabel(node.person.generation)}&ensp;{lifespan(node.person)}
-											</span>
-											{#if node.placeLabel}
-												<span class="marquee-place truncate">{shortPlace(node.placeLabel, 2)}</span>
-											{/if}
-										</span>
-										<span class="marquee-conf">
-											<ConfidenceMeter conf={node.confidence} variant="full" />
-										</span>
-										<Icon name="arrow-up-right" size={16} class="marquee-arrow" />
-									</button>
-								</li>
-							{/each}
-						</ol>
-					{/if}
-
-					{#if tier2.length > 0}
-						<p class="kicker tier-kicker accent">
-							<TierMark tier={2} size={10} /> Tier II · Pivotal turning points
-						</p>
-						<ul class="pivotal">
-							{#each tier2.slice(0, 9) as node (node.person.id)}
-								{const portrait = $derived(getPrimaryPortrait(node.person.id, bundle))}
-								<li>
-									<button
-										type="button"
-										class="pivotal-cell"
-										onclick={() => ui.openPerson(node.person.id, { expand: true })}
-									>
-										<span class="pivotal-head">
-											{#if portrait}<Portrait item={portrait} size={36} />{/if}
-											<span class="pivotal-name serif">{cleanName(node.person.displayName)}</span>
-										</span>
-										<span class="pivotal-reason">{node.reason}</span>
-										<span class="pivotal-foot">
-											<span class="num">{genLabel(node.person.generation)} · {lifespan(node.person)}</span>
-											<ConfidenceMeter conf={node.confidence} variant="bars" size="sm" />
-										</span>
-									</button>
-								</li>
-							{/each}
-						</ul>
-						{#if tier2.length > 9}
-							<button type="button" class="btn more-btn" onclick={() => ledgerForTier(2)}>
-								All {fmtInt(tier2.length)} turning points in the ledger
-								<Icon name="arrow-right" size={14} />
-							</button>
-						{/if}
-					{/if}
-				</div>
+				</ul>
 			</div>
+
+			{#if hasSignificance}
+				<div class="col">
+					<header class="head">
+						<h2>Significance</h2>
+						<!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role -->
+						<div class="tiers" role="tablist" aria-label="Significance tier" tabindex="-1" onkeydown={onTierKey}>
+							{#each TIERS as t (t)}
+								{#if tierNodes[t].length > 0}
+									<button
+										type="button"
+										role="tab"
+										id="tier-tab-{t}"
+										data-tier={t}
+										aria-selected={tier === t}
+										aria-controls="tier-panel"
+										tabindex={tier === t ? 0 : -1}
+										title="{TIER_META[t].plural}: {TIER_META[t].note}"
+										aria-label="Tier {TIER_META[t].numeral}, {TIER_META[t].plural}: {tierNodes[t].length}"
+										onclick={() => (pickedTier = t)}
+									>
+										<TierMark tier={t} size={9} />
+										<span class="tier-name">{TIER_TAB[t]}</span>
+										<span class="num">{fmtInt(tierNodes[t].length)}</span>
+									</button>
+								{/if}
+							{/each}
+						</div>
+					</header>
+
+					{#key tier}
+						<div class="tier-panel view-in" role="tabpanel" id="tier-panel" aria-labelledby="tier-tab-{tier}">
+							<ol class={['people', tier === 1 && 'people--marquee']}>
+								{#each shown as node (node.person.id)}
+									{const portrait = $derived(getPrimaryPortrait(node.person.id, bundle))}
+									<li>
+										<button type="button" class="person" onclick={() => ui.openPerson(node.person.id, { expand: true })}>
+											{#if portrait && tier === 1}<Portrait item={portrait} size={44} />{/if}
+											<span class="person-body">
+												<span class="person-name serif">{cleanName(node.person.displayName)}</span>
+												<span class="person-why">{node.reason}</span>
+											</span>
+											<span class="person-meta">
+												<span class="num">{genLabel(node.person.generation)} · {lifespan(node.person)}</span>
+												<ConfidenceMeter conf={node.confidence} variant="label" size="sm" />
+											</span>
+										</button>
+									</li>
+								{/each}
+							</ol>
+							{#if tierNodes[tier].length > shown.length}
+								<button type="button" class="more" onclick={() => ledgerForTier(tier)}>
+									All {fmtInt(tierNodes[tier].length)} {TIER_META[tier].plural.toLowerCase()}
+									<Icon name="arrow-right" size={13} />
+								</button>
+							{/if}
+						</div>
+					{/key}
+				</div>
+			{/if}
 		</section>
 
-		<!-- Depth & journeys -->
-		<section class="block split">
-			<div class="depth">
-				<div class="section-head">
-					<h2>Evidence thins with depth</h2>
-					<span class="kicker">People per generation</span>
-				</div>
-				<div class="gen-chart" role="img" aria-label="People per generation, with the share standing on strong evidence">
-					{#each generations as g (g.generation)}
-						<div class="gen-col" title="G{g.generation}: {g.total} people, {g.strong} on strong evidence">
-							<span class="num gen-n">{g.total}</span>
-							<span class="gen-bar" style:height="{(g.total / genMax) * 100}%">
-								<span class="gen-strong" style:height="{g.total ? (g.strong / g.total) * 100 : 0}%"></span>
-							</span>
-							<span class="num gen-label">{g.generation}</span>
-							<span class="gen-mark">{#if g.marquee > 0}<TierMark tier={1} size={8} />{/if}</span>
-						</div>
-					{/each}
-				</div>
-				<p class="chart-key">
-					<span><i class="key key--strong"></i> Verified or documented (4–5 bars)</span>
-					<span><i class="key key--weak"></i> Supported, likely or candidate</span>
-					<span><TierMark tier={1} size={8} /> Marquee figure in generation</span>
-				</p>
-			</div>
-
-			<div class="journeys">
-				<div class="section-head">
-					<h2>Migration corridors</h2>
-					<button type="button" class="btn btn--sm btn--ghost" onclick={() => ui.go('map')}>
-						Atlas <Icon name="arrow-right" size={13} />
-					</button>
-				</div>
-				{#if journeys.length === 0}
-					<p class="empty">No long-range migrations are recorded in this archive yet.</p>
-				{:else}
-					<ol class="corridors">
-						{#each journeys as c, i (c.id)}
-							<li>
-								<button type="button" class="corridor" onclick={() => ui.flyCorridor(c.id)}>
-									<span class="num corridor-n">{String(i + 1).padStart(2, '0')}</span>
-									<span class="corridor-body">
-										<span class="corridor-route">
+		<!-- Band 2: how they got here, and what is still missing -->
+		{#if journeys.length > 0 || mysteries.length > 0}
+			<section class="band">
+				{#if journeys.length > 0}
+					<div class="col">
+						<header class="head">
+							<h2>Migration corridors</h2>
+							<button type="button" class="more" onclick={() => ui.go('map')}>
+								Atlas <Icon name="arrow-right" size={13} />
+							</button>
+						</header>
+						<ol class="rows">
+							{#each journeys as c (c.id)}
+								<li>
+									<button type="button" class="corridor" onclick={() => ui.flyCorridor(c.id)}>
+										<span class="route serif">
 											<span class="truncate">{shortPlace(c.fromLabel, 2)}</span>
 											<Icon name="arrow-right" size={13} />
 											<span class="truncate">{shortPlace(c.toLabel, 2)}</span>
 										</span>
-										<span class="corridor-track" aria-hidden="true">
-											<span style:width="{Math.max(4, (c.distanceKm / maxKm) * 100)}%"></span>
-										</span>
 										<span class="num corridor-meta">
-											{c.count} {c.count === 1 ? 'person' : 'people'} · {c.spanLabel} · {fmtInt(c.distanceKm)} km{#if c.isTransatlantic}&ensp;<span class="accent">· Atlantic crossing</span>{/if}
+											{c.count} {c.count === 1 ? 'person' : 'people'} · {c.spanLabel}
 										</span>
-									</span>
-								</button>
-							</li>
-						{/each}
-					</ol>
+										<span class="span">
+											<span class="span-track" aria-hidden="true">
+												<i style:width="{Math.max(3, (c.distanceKm / maxKm) * 100)}%"></i>
+											</span>
+											<span class="num span-km">{fmtInt(c.distanceKm)} km</span>
+										</span>
+									</button>
+								</li>
+							{/each}
+						</ol>
+					</div>
 				{/if}
-			</div>
-		</section>
 
-		<!-- Open mysteries -->
-		{#if mysteries.length > 0}
-			<section class="block">
-				<div class="section-head">
-					<h2>Help us solve this</h2>
-					<button type="button" class="btn btn--sm btn--ghost" onclick={() => ui.go('mysteries')}>
-						All {fmtInt(ov.mysteryCount)} open mysteries <Icon name="arrow-right" size={13} />
-					</button>
-				</div>
-				<ul class="mysteries">
-					{#each mysteries as m (m.id)}
-						<li class="mystery">
-							<p class="kicker">
-								<span class="accent">High priority</span>&ensp;·&ensp;{genLabel(m.generation)}{#if m.regionHint}&ensp;·&ensp;{shortPlace(m.regionHint, 2)}{/if}
-							</p>
-							<button
-								type="button"
-								class="mystery-name serif"
-								onclick={() => ui.openPerson(m.personId, { expand: true })}
-							>
-								{cleanName(m.personName)}
+				{#if mysteries.length > 0}
+					<div class="col">
+						<header class="head">
+							<h2>Open mysteries</h2>
+							<button type="button" class="more" onclick={() => ui.go('mysteries')}>
+								All {fmtInt(ov.mysteryCount)} <Icon name="arrow-right" size={13} />
 							</button>
-							<p class="mystery-unlock">
-								<span class="unlock-label">What would unlock it —</span>
-								{m.whatWouldUnlock}
-							</p>
-							<div class="mystery-foot">
-								{#if m.person}<ConfidenceMeter conf={confFor(m.person)} variant="label" size="sm" />{/if}
-								<button type="button" class="btn btn--sm" onclick={() => helpSolve(m.personId, m.id)}>
-									<Icon name="upload" size={13} />
-									I have a record
-								</button>
-							</div>
-						</li>
-					{/each}
-				</ul>
+						</header>
+						<ul class="rows">
+							{#each mysteries as m (m.id)}
+								<li class="mystery">
+									<button type="button" class="mystery-main" onclick={() => ui.openPerson(m.personId, { expand: true })}>
+										<span class="mystery-name serif">{cleanName(m.personName)}</span>
+										<span class="num mystery-meta">
+											{genLabel(m.generation)}{#if m.regionHint}&ensp;·&ensp;{shortPlace(m.regionHint, 2)}{/if}
+										</span>
+										<span class="mystery-unlock">{m.whatWouldUnlock}</span>
+									</button>
+									<button
+										type="button"
+										class="btn btn--sm clue"
+										onclick={() => ui.openIntake('submit-document', { personId: m.personId, mysteryId: m.id })}
+									>
+										Add a clue
+									</button>
+								</li>
+							{/each}
+						</ul>
+					</div>
+				{/if}
 			</section>
 		{/if}
 
-		<!-- Bring your own tree -->
-		<section class="block local">
-			<div class="local-copy">
-				<p class="kicker"><Icon name="lock" size={11} /> Zero-upload local mode</p>
-				<h2 class="display">Open your own tree. It never leaves this device.</h2>
-				<p class="local-text">
-					Drop a <span class="num">.json</span>, <span class="num">.ged</span> or
-					<span class="num">.gdz</span> file. It is parsed in a Web Worker in this browser tab, living
-					people are redacted before anything renders, and the page's security policy forbids sending
-					it anywhere.
+		<footer class="foot">
+			<p>
+				Have your own <span class="num">.ged</span> or <span class="num">tree.json</span>?
+				<button type="button" class="link" onclick={() => archiveStore.openModal('drop-file')}>
+					Open it locally in this browser.
+				</button>
+			</p>
+			{#if ov.livingRedactedCount > 0}
+				<p class="foot-note">
+					{fmtInt(ov.livingRedactedCount)} living {ov.livingRedactedCount === 1 ? 'relative is' : 'relatives are'} withheld.
 				</p>
-			</div>
-			<button type="button" class="btn btn--lg" onclick={() => archiveStore.openModal('drop-file')}>
-				<Icon name="folder" size={15} />
-				Open local tree
-			</button>
-		</section>
-
-		<footer class="colophon">
-			<span class="kicker">Found · privacy by construction</span>
-			<span class="kicker num">
-				Schema v{bundle.schemaVersion} · {archiveStore.sourceKind === 'local-file' ? 'local file' : archiveStore.sourceKind} · intake {archiveStore
-					.intakeStatus.intakeEnabled
-					? 'live'
-					: 'static'}
-			</span>
+			{/if}
 		</footer>
 	</div>
 </div>
@@ -414,56 +358,206 @@
 <style>
 	.overview {
 		height: 100%;
+		/* The fold is measured against this scroller, so a notice bar above it or
+		   the dossier beside it changes the hero and never pushes it off-screen. */
+		container-type: size;
+		--gutter: clamp(20px, 3.4cqw, 56px);
 	}
 
-	/* --- Masthead --- */
-	.hero {
-		display: grid;
-		grid-template-columns: minmax(0, 7fr) minmax(0, 4.4fr);
-		gap: 72px;
-		align-items: end;
-		padding: 52px 0 36px;
+	/* --- Above the fold --- */
+	.fold {
+		display: flex;
+		flex-direction: column;
+		max-width: 1680px;
+		margin: 0 auto;
+		height: calc(100dvh - var(--header-h) - var(--tabbar-h));
+		height: 100cqh;
+		min-height: 540px;
+		/* A handful of lives does not need a whole screen: the plate stops at an
+		   open rhythm (22px a life, beside the masthead) and the page moves up. */
+		max-height: clamp(540px, calc(var(--rows) * 22px + 400px), 900px);
+		padding: 0 var(--gutter);
 	}
-	.hero h1 {
-		margin-top: 18px;
-		font-size: clamp(40px, 5.3vw, 76px);
+	.fold.bare {
+		height: auto;
+		min-height: 0;
+	}
+	.hero {
+		position: relative;
+		flex: 1;
+		min-height: 0;
+	}
+	.plate {
+		position: absolute;
+		inset: 28px 0 0;
+	}
+	.bare .plate {
+		display: none;
+	}
+	.intro {
+		position: relative;
+		width: fit-content;
+		max-width: min(600px, 44cqw);
+		padding-top: clamp(28px, 7cqh, 72px);
+		/* The plate underneath stays hoverable right up to the words. */
+		pointer-events: none;
+	}
+	.intro > * {
+		pointer-events: auto;
+	}
+	.bare .intro {
+		max-width: 760px;
+		padding-bottom: 48px;
+	}
+	h1 {
+		font-family: var(--font-serif);
+		font-optical-sizing: auto;
+		font-size: clamp(40px, 5.1cqw, 78px);
+		font-weight: 300;
+		line-height: 0.98;
+		letter-spacing: -0.035em;
+		text-wrap: balance;
 	}
 	.lede {
-		margin-top: 24px;
-		max-width: 34em;
-		font-size: 21px;
-		line-height: 1.42;
-		letter-spacing: -0.005em;
+		margin-top: 22px;
+		font-size: clamp(17px, 1.4cqw, 19.5px);
+		line-height: 1.46;
+		color: var(--ink);
 		text-wrap: pretty;
 	}
+	/* One sentence to a line: what the archive is, then how far it can be trusted. */
 	.lede-2 {
+		display: block;
 		color: var(--ink-3);
 	}
-	.hero-actions {
+	.cta {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 10px;
-		margin-top: 30px;
+		margin-top: 26px;
 	}
 
-	.strength {
-		padding-top: 12px;
+	.key {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px 30px;
+		flex: none;
+		padding: 14px 0 18px;
+		font-size: 12.5px;
+		color: var(--ink-3);
+	}
+	.key span {
+		display: inline-flex;
+		align-items: center;
+		gap: 9px;
+		white-space: nowrap;
+	}
+	.ln {
+		width: 24px;
+		height: 1px;
+		background: var(--ink);
+	}
+	.ln--blue {
+		height: 2.5px;
+		background: var(--accent);
+	}
+	.weights i {
+		width: 11px;
+		height: 1.5px;
+		margin-right: -5px;
+		background: var(--ink);
+	}
+	.weights i:nth-child(1) {
+		opacity: 0.2;
+	}
+	.weights i:nth-child(2) {
+		opacity: 0.5;
+	}
+	.weights i:nth-child(3) {
+		margin-right: 0;
+		opacity: 0.95;
+	}
+
+	/* --- Below the fold: two bands --- */
+	.bands {
+		max-width: 1680px;
+		margin: 0 auto;
+		padding: 0 var(--gutter) 40px;
+	}
+	.band {
+		display: grid;
+		grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+		gap: 0 clamp(40px, 5.5cqw, 88px);
+		padding: 30px 0 44px;
 		border-top: 1px solid var(--ink);
 	}
-	.strength-head {
-		display: flex;
-		justify-content: space-between;
-		gap: 12px;
+	.band + .band {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		border-top-color: var(--line-strong);
 	}
-	.strength-bar {
+	.col {
+		min-width: 0;
+	}
+	.head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px 20px;
+		min-height: 34px;
+		margin-bottom: 16px;
+	}
+	h2 {
+		font-family: var(--font-serif);
+		font-optical-sizing: auto;
+		font-size: 25px;
+		font-weight: 400;
+		line-height: 1.1;
+		letter-spacing: -0.016em;
+		white-space: nowrap;
+	}
+	.head-note {
+		font-size: 12.5px;
+		color: var(--ink-3);
+		white-space: nowrap;
+	}
+	.head-note .num {
+		font-size: 12px;
+		color: var(--ink);
+	}
+	.more {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		min-height: 28px;
+		font-size: 12.5px;
+		font-weight: 500;
+		color: var(--ink-2);
+		white-space: nowrap;
+		transition: color 150ms ease-out;
+	}
+	.more :global(svg) {
+		transition: translate 150ms ease-out;
+	}
+
+	/* Evidence */
+	.grade-bar {
 		display: flex;
 		gap: 2px;
-		height: 14px;
-		margin: 14px 0 6px;
+		height: 16px;
 	}
-	.strength-bar span {
+	.grade-bar button {
+		position: relative;
 		flex-basis: 0;
-		min-width: 3px;
+		min-width: 5px;
+		transition:
+			background-color 150ms ease-out,
+			box-shadow 150ms ease-out;
+	}
+	/* A 14px bar is a small target; the hit area is taller than the ink. */
+	.grade-bar button::after {
+		content: '';
+		position: absolute;
+		inset: -12px 0;
 	}
 	[data-grade='verified'] {
 		background: var(--conf-5);
@@ -485,705 +579,508 @@
 		background: repeating-linear-gradient(-45deg, var(--ink) 0 1px, transparent 1px 3.5px);
 		box-shadow: inset 0 0 0 1px var(--ink-3);
 	}
-	.strength-row {
+	.grades {
+		margin-top: 10px;
+	}
+	.grade {
 		display: grid;
-		grid-template-columns: 12px minmax(0, 1fr) auto 36px;
+		grid-template-columns: 10px auto minmax(0, 1fr) auto 32px;
 		align-items: center;
 		gap: 10px;
 		width: 100%;
-		min-height: 36px;
-		padding: 5px 6px;
-		margin: 0 -6px;
-		width: calc(100% + 12px);
+		min-height: 33px;
 		border-bottom: 1px solid var(--line);
 		text-align: left;
-		transition: background-color 120ms ease-out;
-	}
-	.strength-list li:last-child .strength-row {
-		border-bottom: 0;
+		transition: color 150ms ease-out;
 	}
 	.swatch {
-		width: 12px;
-		height: 12px;
+		width: 10px;
+		height: 10px;
 	}
-	.strength-name {
-		display: flex;
-		align-items: baseline;
-		gap: 10px;
-		min-width: 0;
-	}
-	.g-label {
+	.grade-name {
 		font-size: 13px;
 		font-weight: 500;
 		white-space: nowrap;
 	}
-	.g-note {
+	.grade-note {
+		font-size: 12.5px;
+		color: var(--ink-3);
+	}
+	.grade-n {
 		font-size: 12px;
+	}
+	.grade-pct {
+		font-size: 10.5px;
+		color: var(--ink-3);
+		text-align: right;
+	}
+
+	.figures {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 18px 0;
+		margin-top: 26px;
+	}
+	.figures li {
+		flex: 1 0 auto;
+		min-width: 0;
+		padding-right: 18px;
+	}
+	.figures li + li {
+		padding-left: 18px;
+		border-left: 1px solid var(--line);
+	}
+	.figures li:last-child {
+		padding-right: 0;
+	}
+	.figure {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		text-align: left;
+	}
+	.figure-n {
+		font-family: var(--font-serif);
+		font-optical-sizing: auto;
+		font-size: clamp(24px, 2.2cqw, 31px);
+		font-weight: 300;
+		line-height: 1.05;
+		letter-spacing: -0.028em;
+		font-variant-numeric: lining-nums tabular-nums;
+		transition: color 150ms ease-out;
+	}
+	.figure-l {
+		font-size: 12px;
+		color: var(--ink-3);
+	}
+
+	/* Significance */
+	.tiers {
+		display: flex;
+		gap: 4px;
+		min-width: 0;
+	}
+	.tiers button {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		height: 30px;
+		padding: 0 10px;
+		border: 1px solid transparent;
+		border-radius: 999px;
+		font-size: 12.5px;
+		font-weight: 500;
+		color: var(--ink-2);
+		white-space: nowrap;
+		transition:
+			background-color 150ms ease-out,
+			border-color 150ms ease-out,
+			color 150ms ease-out,
+			scale 150ms ease-out;
+	}
+	.tiers button:active {
+		scale: 0.96;
+	}
+	.tiers .num {
+		font-size: 10.5px;
+		color: var(--ink-3);
+	}
+	.tiers button[aria-selected='true'] {
+		border-color: var(--line-strong);
+		background: var(--surface);
+		color: var(--ink);
+	}
+	.tiers button[data-tier='1'][aria-selected='true'] {
+		border-color: var(--accent-line);
+		background: var(--accent-soft);
+		color: var(--accent);
+	}
+	.tiers button[data-tier='1'][aria-selected='true'] .num {
+		color: var(--accent);
+	}
+
+	.people {
+		border-top: 1px solid var(--line);
+	}
+	.people--marquee {
+		border-top-color: var(--accent-line);
+	}
+	.person {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 4px 24px;
+		width: 100%;
+		min-height: 56px;
+		padding: 9px 0;
+		border-bottom: 1px solid var(--line);
+		text-align: left;
+	}
+	.person:has(:global(.portrait)) {
+		grid-template-columns: 44px minmax(0, 1fr) auto;
+		gap: 4px 16px;
+	}
+	.person-body {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 0;
+	}
+	.person-name {
+		font-size: 18px;
+		line-height: 1.18;
+		letter-spacing: -0.012em;
+		text-wrap: balance;
+		transition: color 150ms ease-out;
+	}
+	.people--marquee .person {
+		min-height: 68px;
+		padding: 12px 0;
+	}
+	.people--marquee .person-name {
+		font-size: 24px;
+		letter-spacing: -0.02em;
+	}
+	.person-why {
+		font-size: 12.5px;
+		line-height: 1.4;
 		color: var(--ink-3);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.g-count {
-		font-size: 13px;
-	}
-	.g-pct {
-		font-size: 11px;
-		color: var(--ink-3);
-		text-align: right;
-	}
-
-	/* --- Telemetry --- */
-	.telemetry {
-		display: grid;
-		grid-template-columns: repeat(7, minmax(0, 1fr));
-		border-top: 1px solid var(--ink);
-		border-bottom: 1px solid var(--line);
-	}
-	.cell {
+	.person-meta {
 		display: flex;
 		flex-direction: column;
-		gap: 7px;
-		min-width: 0;
-		padding: 16px 16px 16px 0;
-	}
-	.cell + .cell {
-		padding-left: 16px;
-		border-left: 1px solid var(--line);
-	}
-	.cell-value {
-		font-size: 27px;
-		font-weight: 400;
-		letter-spacing: -0.03em;
-		line-height: 1;
-		white-space: nowrap;
-	}
-	.cell-note {
-		font-size: 11.5px;
-		color: var(--ink-3);
-	}
-
-	/* --- Sections --- */
-	.block {
-		padding-top: 72px;
-	}
-
-	.sig-grid {
-		display: grid;
-		grid-template-columns: 248px minmax(0, 1fr);
-		gap: 56px;
-		padding-top: 24px;
-	}
-	.ladder {
-		position: sticky;
-		top: 24px;
-		align-self: start;
-	}
-	.rung {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		width: 100%;
-		padding: 14px 0 14px 14px;
-		border-left: 1px solid var(--line-strong);
-		text-align: left;
-		transition: border-color 150ms ease-out;
-	}
-	.rung--1 {
-		border-left: 3px solid var(--accent);
-		padding-left: 12px;
-	}
-	.rung--2 {
-		border-left: 2px solid var(--accent-line);
-		padding-left: 13px;
-	}
-	.rung-top {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-	}
-	.rung-count {
-		font-size: 13px;
-		color: var(--ink-2);
-	}
-	.rung-name {
-		font-family: var(--font-serif);
-		font-size: 18px;
-		line-height: 1.15;
-		letter-spacing: -0.01em;
-	}
-	.rung--3 .rung-name,
-	.rung--4 .rung-name {
-		font-family: var(--font-sans);
-		font-size: 13.5px;
-		font-weight: 500;
-		letter-spacing: 0;
-	}
-	.rung--1 .rung-name {
-		font-size: 22px;
-	}
-	.rung-note {
-		font-size: 12px;
-		line-height: 1.4;
-		color: var(--ink-3);
-		text-wrap: pretty;
-	}
-
-	.tier-kicker {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding-bottom: 10px;
-	}
-	.marquee + .tier-kicker {
-		margin-top: 44px;
-	}
-
-	.marquee-row {
-		display: grid;
-		grid-template-columns: 30px minmax(0, 1fr) 170px 250px 18px;
-		align-items: center;
-		gap: 20px;
-		width: 100%;
-		padding: 17px 0;
-		border-top: 1px solid var(--line);
-		text-align: left;
-		transition: background-color 120ms ease-out;
-	}
-	.marquee li:first-child .marquee-row {
-		border-top: 1px solid var(--accent-line);
-	}
-	.marquee-n {
-		font-size: 11px;
-		color: var(--accent);
-		align-self: start;
-		padding-top: 11px;
-	}
-	.marquee-id {
-		display: flex;
-		align-items: center;
-		gap: 18px;
-		min-width: 0;
-	}
-	.marquee-body {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		min-width: 0;
-	}
-	.marquee-name {
-		font-size: 30px;
-		font-weight: 400;
-		line-height: 1.08;
-		letter-spacing: -0.018em;
-		text-wrap: balance;
-	}
-	.marquee-reason {
-		font-size: 13px;
-		color: var(--ink-3);
-		line-height: 1.4;
-		display: -webkit-box;
-		-webkit-line-clamp: 2;
-		line-clamp: 2;
-		-webkit-box-orient: vertical;
-		overflow: hidden;
-	}
-	.marquee-meta {
-		display: flex;
-		flex-direction: column;
-		gap: 3px;
-		min-width: 0;
-	}
-	.marquee-life {
-		font-size: 12.5px;
-	}
-	.marquee-place {
-		font-size: 12px;
-		color: var(--ink-3);
-	}
-	.marquee-conf {
-		min-width: 0;
-		overflow: hidden;
-	}
-	.marquee-row :global(.marquee-arrow) {
-		color: var(--ink-3);
-		transition:
-			color 150ms ease-out,
-			translate 150ms ease-out;
-	}
-
-	.pivotal {
-		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		border-top: 1px solid var(--accent-line);
-	}
-	.pivotal li {
-		border-bottom: 1px solid var(--line);
-	}
-	.pivotal li:not(:nth-child(3n + 1)) {
-		border-left: 1px solid var(--line);
-	}
-	.pivotal-cell {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-		width: 100%;
-		height: 100%;
-		min-height: 118px;
-		padding: 16px 18px 14px;
-		text-align: left;
-		transition: background-color 120ms ease-out;
-	}
-	.pivotal li:nth-child(3n + 1) .pivotal-cell {
-		padding-left: 0;
-	}
-	.pivotal-head {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		min-width: 0;
-	}
-	.pivotal-name {
-		min-width: 0;
-		font-size: 19px;
-		line-height: 1.15;
-		letter-spacing: -0.012em;
-		text-wrap: balance;
-	}
-	.pivotal-reason {
-		font-size: 12.5px;
-		line-height: 1.4;
-		color: var(--ink-3);
-		display: -webkit-box;
-		-webkit-line-clamp: 2;
-		line-clamp: 2;
-		-webkit-box-orient: vertical;
-		overflow: hidden;
-	}
-	.pivotal-foot {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 10px;
-		margin-top: auto;
-		padding-top: 6px;
-		font-size: 11px;
-		color: var(--ink-2);
-	}
-	.more-btn {
-		margin-top: 18px;
-	}
-
-	/* --- Depth & journeys --- */
-	.split {
-		display: grid;
-		grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
-		gap: 72px;
-	}
-	.gen-chart {
-		display: flex;
 		align-items: flex-end;
 		gap: 4px;
-		height: 236px;
-		padding-top: 22px;
-	}
-	.gen-col {
-		position: relative;
-		flex: 1;
-		display: grid;
-		grid-template-rows: auto minmax(0, 1fr) auto 12px;
-		justify-items: center;
-		align-items: end;
-		height: 100%;
-		min-width: 0;
-		gap: 4px;
-	}
-	.gen-n {
-		font-size: 9.5px;
-		color: var(--ink-3);
-	}
-	.gen-bar {
-		position: relative;
-		width: 100%;
-		min-height: 2px;
-		background: var(--conf-2);
-		align-self: end;
-	}
-	.gen-strong {
-		position: absolute;
-		left: 0;
-		right: 0;
-		bottom: 0;
-		background: var(--conf-5);
-	}
-	.gen-label {
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--ink-2);
+		white-space: nowrap;
 	}
-	.gen-mark {
-		display: grid;
-		place-items: center;
-		height: 12px;
-	}
-	.chart-key {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px 18px;
-		margin-top: 12px;
-		padding-top: 12px;
-		border-top: 1px solid var(--line);
-		font-size: 11.5px;
-		color: var(--ink-3);
-	}
-	.chart-key span {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-	}
-	.key {
-		width: 10px;
-		height: 10px;
-	}
-	.key--strong {
-		background: var(--conf-5);
-	}
-	.key--weak {
-		background: var(--conf-2);
+	.tier-panel .more {
+		margin-top: 10px;
 	}
 
+	/* Corridors & mysteries */
+	.rows {
+		border-top: 1px solid var(--line);
+	}
 	.corridor {
 		display: grid;
-		grid-template-columns: 30px minmax(0, 1fr);
-		gap: 12px;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: baseline;
+		gap: 8px 20px;
 		width: 100%;
-		padding: 13px 0 12px;
+		padding: 13px 0 14px;
 		border-bottom: 1px solid var(--line);
 		text-align: left;
-		transition: background-color 120ms ease-out;
 	}
-	.corridor-n {
-		font-size: 11px;
-		color: var(--ink-3);
-		padding-top: 3px;
-	}
-	.corridor-body {
-		display: flex;
-		flex-direction: column;
-		gap: 7px;
-		min-width: 0;
-	}
-	.corridor-route {
+	.route {
 		display: flex;
 		align-items: center;
 		gap: 9px;
 		min-width: 0;
-		font-size: 14.5px;
-		font-weight: 500;
+		font-size: 18px;
+		/* Whole-pixel rows keep the hairline calipers below on the pixel grid. */
+		line-height: 22px;
+		letter-spacing: -0.012em;
+		transition: color 150ms ease-out;
 	}
-	.corridor-route :global(svg) {
+	.span {
+		grid-column: 1 / -1;
+		display: flex;
+		align-items: center;
+		gap: 12px;
+	}
+	.span-track {
+		flex: 1;
+		min-width: 0;
+	}
+	.span-km {
+		flex: none;
+		min-width: 62px;
+		font-size: 11px;
+		line-height: 1;
+		color: var(--ink-2);
+		text-align: right;
+	}
+	.route :global(svg) {
+		flex: none;
 		color: var(--ink-3);
 	}
-	.corridor-track {
+	/* Length is distance: a caliper, capped at each end. */
+	.span i {
 		display: block;
-		height: 1px;
-		background: var(--line);
-	}
-	.corridor-track span {
-		display: block;
-		height: 1px;
-		background: var(--ink);
+		height: 7px;
+		border: solid var(--accent);
+		border-width: 0 1px;
+		background: linear-gradient(var(--accent), var(--accent)) center / 100% 1px no-repeat;
+		transform-origin: left;
+		transition: scale 300ms var(--ease);
 	}
 	.corridor-meta {
 		font-size: 11px;
+		line-height: 22px;
 		color: var(--ink-3);
-	}
-	.empty {
-		padding: 24px 0;
-		color: var(--ink-3);
+		white-space: nowrap;
 	}
 
-	/* --- Mysteries --- */
-	.mysteries {
-		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-	}
 	.mystery {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-		padding: 22px 28px 20px 0;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 16px;
 		border-bottom: 1px solid var(--line);
-		min-width: 0;
 	}
-	.mystery:nth-child(even) {
-		padding: 22px 0 20px 28px;
-		border-left: 1px solid var(--line);
+	.mystery-main {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: baseline;
+		gap: 3px 14px;
+		min-width: 0;
+		padding: 12px 0 11px;
+		text-align: left;
 	}
 	.mystery-name {
-		align-self: flex-start;
-		font-size: 24px;
-		line-height: 1.12;
-		letter-spacing: -0.015em;
-		text-align: left;
-		text-decoration: underline;
-		text-decoration-color: transparent;
-		text-decoration-thickness: 1px;
-		text-underline-offset: 4px;
-		transition: text-decoration-color 150ms ease-out;
+		font-size: 18px;
+		line-height: 1.2;
+		letter-spacing: -0.012em;
+		transition: color 150ms ease-out;
+	}
+	.mystery-meta {
+		font-size: 11px;
+		color: var(--ink-3);
+		white-space: nowrap;
 	}
 	.mystery-unlock {
-		font-size: 13.5px;
-		line-height: 1.5;
+		grid-column: 1 / -1;
+		font-size: 12.5px;
+		line-height: 1.42;
 		color: var(--ink-2);
 		display: -webkit-box;
-		-webkit-line-clamp: 3;
-		line-clamp: 3;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
 		-webkit-box-orient: vertical;
 		overflow: hidden;
 	}
-	.unlock-label {
-		font-family: var(--font-serif);
-		font-style: italic;
-		font-size: 14.5px;
-		color: var(--ink);
-	}
-	.mystery-foot {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-		margin-top: auto;
-		padding-top: 8px;
-	}
 
-	/* --- Local mode --- */
-	.local {
+	.foot {
 		display: flex;
-		align-items: flex-end;
-		justify-content: space-between;
-		gap: 40px;
-		margin-top: 72px;
-		padding: 36px 0;
-		border-top: 1px solid var(--ink);
-		border-bottom: 1px solid var(--line);
-	}
-	.local .kicker {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-	}
-	.local h2 {
-		margin-top: 12px;
-		font-size: 34px;
-		max-width: 20em;
-	}
-	.local-text {
-		margin-top: 12px;
-		max-width: 56em;
-		font-size: 14px;
-		line-height: 1.55;
-		color: var(--ink-2);
-		text-wrap: pretty;
-	}
-	.local-text .num {
-		font-size: 12.5px;
-		color: var(--ink);
-	}
-
-	.colophon {
-		display: flex;
-		justify-content: space-between;
-		gap: 16px;
 		flex-wrap: wrap;
-		padding: 20px 0 48px;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 6px 32px;
+		padding-top: 18px;
+		border-top: 1px solid var(--line-strong);
+		font-size: 13px;
+		color: var(--ink-2);
+	}
+	.foot .num {
+		font-size: 12px;
+		color: var(--ink);
+	}
+	.foot .link {
+		color: var(--ink);
+		font-weight: 500;
+	}
+	.foot-note {
+		font-size: 12.5px;
+		color: var(--ink-3);
 	}
 
 	@media (hover: hover) and (pointer: fine) {
-		.strength-row:hover,
-		.marquee-row:hover,
-		.pivotal-cell:hover,
-		.corridor:hover {
-			background: var(--hover);
+		.grade-bar button:hover {
+			background: var(--accent);
+			box-shadow: none;
 		}
-		.marquee-row:hover :global(.marquee-arrow) {
+		.grade:hover,
+		.more:hover,
+		button.figure:hover .figure-n,
+		.person:hover .person-name,
+		.corridor:hover .route,
+		.mystery-main:hover .mystery-name,
+		.foot .link:hover {
 			color: var(--accent);
-			translate: 2px -2px;
 		}
-		.rung:hover {
-			border-left-color: var(--ink);
+		.more:hover :global(svg) {
+			translate: 2px 0;
 		}
-		.rung--1:hover,
-		.rung--2:hover {
-			border-left-color: var(--accent);
+		.tiers button:not([aria-selected='true']):hover {
+			background: var(--hover);
+			color: var(--ink);
 		}
-		.mystery-name:hover {
-			text-decoration-color: var(--line-strong);
+		.corridor:hover .span i {
+			scale: 1.02 1;
 		}
 	}
 
-	@media (max-width: 1180px) {
-		.hero {
+	@media (max-width: 1100px) {
+		.band,
+		.band + .band {
+			grid-template-columns: minmax(0, 1fr);
 			gap: 40px;
 		}
-		.marquee-row {
-			grid-template-columns: 30px minmax(0, 1fr) 150px 18px;
-		}
-		.marquee-conf {
-			grid-column: 2 / 4;
-			grid-row: 2;
-		}
-		.sig-grid {
-			gap: 36px;
-			grid-template-columns: 220px minmax(0, 1fr);
-		}
-		.split {
-			gap: 40px;
+		.head {
+			flex-wrap: wrap;
 		}
 	}
 
 	@media (max-width: 899px) {
+		.fold {
+			min-height: 0;
+			max-height: none;
+			height: auto;
+			min-height: min(100cqh, calc(var(--rows) * 22px + 460px));
+			padding: 0;
+		}
+		.fold.bare {
+			min-height: 0;
+		}
 		.hero {
-			grid-template-columns: minmax(0, 1fr);
-			gap: 32px;
-			padding: 32px 0 28px;
+			display: flex;
+			flex-direction: column;
 		}
-		.marquee-id {
-			gap: 12px;
-			--portrait-w: 48px;
+		.intro {
+			width: auto;
+			max-width: none;
+			padding: 28px 18px 0;
 		}
-		.hero h1 {
-			margin-top: 14px;
-			font-size: 40px;
+		h1 {
+			font-size: clamp(38px, 11cqw, 52px);
+			line-height: 1;
 		}
 		.lede {
-			margin-top: 16px;
-			font-size: 18px;
+			margin-top: 14px;
+			font-size: 17px;
 		}
-		.hero-actions {
-			margin-top: 22px;
+		.cta {
+			margin-top: 20px;
 		}
-		.hero-actions .btn {
+		.cta .btn {
 			flex: 1;
+			padding: 0 12px;
 		}
-		.g-note {
+		.plate {
+			position: relative;
+			inset: auto;
+			flex: 1;
+			order: 2;
+			min-height: 250px;
+			margin-top: 14px;
+		}
+		.key {
+			gap: 6px 18px;
+			padding: 12px 18px 16px;
+			font-size: 12px;
+		}
+		.bands {
+			padding: 0 18px 32px;
+		}
+		.band {
+			padding: 26px 0 36px;
+		}
+		h2 {
+			font-size: 23px;
+		}
+		.grades {
+			display: grid;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			gap: 0 22px;
+		}
+		.grade {
+			grid-template-columns: 10px minmax(0, 1fr) auto;
+			min-height: 44px;
+		}
+		.grade-name {
+			overflow: hidden;
+			text-overflow: ellipsis;
+			font-weight: 400;
+		}
+		.grade-note,
+		.grade-pct {
 			display: none;
 		}
-		.telemetry {
-			grid-template-columns: repeat(2, minmax(0, 1fr));
+		.figures {
+			display: grid;
+			grid-template-columns: repeat(3, minmax(0, 1fr));
+			gap: 18px 0;
 		}
-		.cell {
-			padding: 14px 12px 14px 0;
-			border-bottom: 1px solid var(--line);
-		}
-		.cell + .cell {
-			padding-left: 0;
+		.figures li,
+		.figures li + li {
+			padding: 0 12px 0 0;
 			border-left: 0;
 		}
-		.cell:nth-child(even) {
+		.figures li:not(:nth-child(3n + 1)) {
 			padding-left: 14px;
 			border-left: 1px solid var(--line);
 		}
-		.cell:last-child {
-			grid-column: 1 / -1;
-			border-bottom: 0;
-		}
-		.telemetry {
-			border-bottom: 1px solid var(--line);
-		}
-		.cell-value {
-			font-size: 24px;
-		}
-		.block {
-			padding-top: 52px;
-		}
-		.section-head {
-			flex-wrap: wrap;
-			gap: 6px 16px;
-		}
-		.section-head h2 {
-			font-size: 24px;
-		}
-		.sig-grid {
-			grid-template-columns: minmax(0, 1fr);
-			gap: 28px;
-			padding-top: 18px;
-		}
-		.ladder {
-			position: static;
-			display: grid;
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-			gap: 0 14px;
-		}
-		.rung-note {
-			display: none;
-		}
-		.rung--1 .rung-name,
-		.rung-name {
-			font-size: 16px;
-		}
-		.marquee-row {
-			grid-template-columns: 24px minmax(0, 1fr);
-			gap: 6px 10px;
-			padding: 16px 0;
-		}
-		.marquee-name {
-			font-size: 25px;
-		}
-		.marquee-meta,
-		.marquee-conf {
-			grid-column: 2;
-			grid-row: auto;
-		}
-		.marquee-meta {
-			flex-direction: row;
-			gap: 10px;
-			align-items: baseline;
-		}
-		.marquee-row :global(.marquee-arrow) {
-			display: none;
-		}
-		.pivotal {
-			grid-template-columns: minmax(0, 1fr);
-		}
-		.pivotal li:not(:nth-child(3n + 1)) {
-			border-left: 0;
-		}
-		.pivotal-cell,
-		.pivotal li:nth-child(3n + 1) .pivotal-cell {
-			min-height: 0;
-			padding: 14px 0;
-		}
-		.more-btn {
+		button.figure {
 			width: 100%;
+			min-height: 44px;
 		}
-		.split {
-			grid-template-columns: minmax(0, 1fr);
-			gap: 52px;
-		}
-		.gen-chart {
-			gap: 2px;
-			height: 190px;
-		}
-		.gen-n {
-			font-size: 8.5px;
-		}
-		.mysteries {
-			grid-template-columns: minmax(0, 1fr);
-		}
-		.mystery,
-		.mystery:nth-child(even) {
-			padding: 20px 0 18px;
-			border-left: 0;
-		}
-		.local {
+		.head:has(.tiers) {
 			flex-direction: column;
 			align-items: stretch;
-			gap: 22px;
-			margin-top: 52px;
-			padding: 28px 0;
 		}
-		.local h2 {
-			font-size: 27px;
+		.tiers button {
+			flex: none;
+			justify-content: center;
+			height: 44px;
+			padding: 0 13px;
+		}
+		/* Four names do not fit a phone: the open tier is named, the rest are
+		   their glyph and count (each still carries its full accessible name). */
+		.tiers button[aria-selected='true'] {
+			flex: 1;
+		}
+		.tiers button:not([aria-selected='true']) .tier-name {
+			display: none;
+		}
+		.person,
+		.person:has(:global(.portrait)) {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 6px;
+			padding: 12px 0;
+		}
+		.person:has(:global(.portrait)) {
+			grid-template-columns: 44px minmax(0, 1fr);
+			gap: 6px 14px;
+		}
+		.person:has(:global(.portrait)) .person-meta {
+			grid-column: 2;
+		}
+		.people--marquee .person-name {
+			font-size: 22px;
+		}
+
+		.person-meta {
+			flex-direction: row;
+			align-items: center;
+			gap: 12px;
+		}
+		.more {
+			min-height: 44px;
+		}
+		.corridor {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 4px;
+		}
+		.span {
+			order: 3;
+			margin-top: 3px;
+		}
+		.mystery {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 0;
+			padding-bottom: 12px;
+		}
+		.clue {
+			justify-self: start;
+		}
+		.foot .link {
+			display: inline;
+			text-align: left;
 		}
 	}
 </style>

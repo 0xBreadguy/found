@@ -47,17 +47,37 @@ function slot(value: unknown) {
   const n = Number(str(value).replace(/^A-?/i, ""));
   return Number.isSafeInteger(n) && n > 0 ? n : undefined;
 }
+/** Every consecutive Ahnentafel prefix, including mixed-case group photos. */
+export function evidenceSlots(filename: string): number[] {
+  const slots = new Set<number>();
+  let rest = filename;
+  while (rest) {
+    const match = /^A-?(\d+)(?:[._-]|$)/i.exec(rest);
+    if (!match) break;
+    const n = Number(match[1]);
+    if (!Number.isSafeInteger(n) || n <= 0) return [];
+    slots.add(n);
+    rest = rest.slice(match[0].length);
+  }
+  return [...slots];
+}
+
+function citationText(value: unknown): string {
+  const text = str(value);
+  return /^https?:\/\//i.test(text) ? text.split(/[?#]|%(?:25)*(?:3f|23)/i, 1)[0]! : text;
+}
+
+const relative = /\b(?:child|children|daughter|son|grandchild|granddaughter|grandson|spouse|wife|husband|parent|father|mother|sibling|brother|sister)\b/;
+function relativeBirth(value: string): boolean {
+  const text = value.toLowerCase().replace(/[_-]+/g, " ");
+  return /\bbirth of\b/.test(text) || (/\b(?:birth|born|birt)\b/.test(text) && relative.test(text));
+}
+
 function eventKind(value: string): EventKind {
   // A relative’s vital event can place the subject in a town, but it cannot
   // establish the subject’s own birth, burial or death.
   const type = value.toLowerCase().replace(/[_-]+/g, " ").trim();
-  if (
-    /\b(?:child|children|daughter|son|spouse|wife|husband|parent|father|mother|sibling)\b/.test(
-      type,
-    ) ||
-    /^(?:birth|death|burial) of\b/.test(type)
-  )
-    return "other";
+  if (relative.test(type) || /^(?:birth|death|burial) of\b/.test(type)) return "other";
   for (const [match, kind] of [
     [/^(?:birth|born|birt)\b/, "birth"],
     [/^(?:death|died|deat)\b/, "death"],
@@ -129,7 +149,7 @@ export function adaptGenealogySnapshot(input: GenealogySnapshotInput): PrivateAr
         const details = row(cleaned[kind]);
         const date = details.date ?? (str(cleaned[kind]) || cleaned[kind + "Date"]);
         const label = details.place ?? cleaned[kind + "Place"];
-        if (date || label) eventRows.push({ type: kind, date, place: label });
+        if (date || label) eventRows.push({ ...details, type: kind, date, place: label });
       }
       for (const item of [...list(cleaned.events), ...list(cleaned.places)])
         eventRows.push(typeof item === "string" ? { place: item } : row(item));
@@ -184,8 +204,8 @@ export function adaptGenealogySnapshot(input: GenealogySnapshotInput): PrivateAr
     const citations = new Map<string, string>();
     function cite(item: unknown) {
       const s = row(item);
-      const url = str(s.url) || (/^https?:/.test(str(item)) ? str(item) : "");
-      const label = str(s.label ?? s.title ?? s.citation) || str(item) || url;
+      const url = citationText(s.url) || (/^https?:/i.test(str(item)) ? citationText(item) : "");
+      const label = citationText(s.label ?? s.title ?? s.citation) || citationText(item) || url;
       if (!label) return;
       const key = url || label;
       if (!citations.has(key)) {
@@ -193,7 +213,7 @@ export function adaptGenealogySnapshot(input: GenealogySnapshotInput): PrivateAr
         archive.sources.push({
           id,
           title: label,
-          citation: str(s.citation) || label,
+          citation: citationText(s.citation) || label,
           url: url || undefined,
           tier: choose(s.tier, ["direct", "secondary", "interpretation", "inference"], "secondary"),
           personIds: [p.id],
@@ -206,7 +226,11 @@ export function adaptGenealogySnapshot(input: GenealogySnapshotInput): PrivateAr
     sourceRows.forEach(cite);
     const seen = new Set<string>();
     for (const e of eventRows) {
-      const kind = eventKind(str(e.type ?? e.event ?? e.kind));
+      const type = str(e.type ?? e.event ?? e.kind);
+      const privateOnly = relativeBirth(
+        [e.type, e.event, e.kind, e.description, e.note, e.dateNote].map(str).join(" "),
+      );
+      const kind = privateOnly ? "other" : eventKind(type);
       const date = str(e.date) ? parseFuzzyDate(str(e.date)) : undefined;
       const canonical = str(e.canonicalPlace ?? e.label);
       const label =
@@ -216,7 +240,7 @@ export function adaptGenealogySnapshot(input: GenealogySnapshotInput): PrivateAr
           .map(str)
           .filter(Boolean)
           .join(", ");
-      const key = JSON.stringify([kind, date?.raw, label]);
+      const key = JSON.stringify([kind, date?.raw, label, privateOnly]);
       if (seen.has(key) || (!label && !date && kind === "other")) continue;
       seen.add(key);
       const precision = choose<PlacePrecision | "">(
@@ -235,7 +259,7 @@ export function adaptGenealogySnapshot(input: GenealogySnapshotInput): PrivateAr
           })
         : undefined;
       const epistemic = grade(e.grade ?? e.epistemic, "documented");
-      const source = cite(e.sourceUrl ?? e.source);
+      const source = privateOnly ? undefined : cite(e.sourceUrl ?? e.source);
       archive.events.push({
         id: "ev_" + (archive.events.length + 1),
         personIds: [p.id],
@@ -245,6 +269,7 @@ export function adaptGenealogySnapshot(input: GenealogySnapshotInput): PrivateAr
         placeLabel: label || undefined,
         epistemic,
         sourceIds: source ? [source] : p.sourceIds,
+        privateOnly: privateOnly || undefined,
         privateDescription: str(e.dateNote ?? e.note ?? e.description) || undefined,
       });
       if (kind === "birth" || kind === "death") {
@@ -321,14 +346,7 @@ export function adaptGenealogySnapshot(input: GenealogySnapshotInput): PrivateAr
     const e = row(value);
     const src = str(e.src ?? e.path ?? e.relativePath ?? e.filename ?? e.fileName ?? value);
     const base = (str(e.filename ?? e.fileName) || src).split(/[\\/]/).at(-1)!;
-    const slots: number[] = [];
-    let rest = base;
-    while (rest) {
-      const match = /^A-?(\d+)[._-]/i.exec(rest);
-      if (!match) break;
-      slots.push(Number(match[1]));
-      rest = rest.slice(match[0].length);
-    }
+    const slots = evidenceSlots(base);
     const owner = people.get(slots[0] ?? 0);
     if (
       !owner ||

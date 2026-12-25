@@ -240,8 +240,8 @@
 	}
 	.notice--error {
 		grid-area: error;
-		background: var(--accent-soft);
-		color: var(--accent);
+		background: var(--danger-soft);
+		color: var(--danger);
 		padding-top: 8px;
 		padding-bottom: 8px;
 	}

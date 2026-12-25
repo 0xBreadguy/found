@@ -85,13 +85,20 @@ export interface Env {
   INTAKE_KV?: KVNamespaceLike;
   /** Shared family passcode. Unset = fully public static site (demo / public-strict). */
   FAMILY_PASSCODE?: string;
+  /**
+   * Separate token for `?invite=` links, so a leaked link can be revoked without
+   * changing the passcode. Unset = invite links carry FAMILY_PASSCODE. Rotating
+   * it stops new sign-ins only; rotate SESSION_SECRET to end existing sessions.
+   */
+  FAMILY_INVITE_TOKEN?: string;
   /** Extra HMAC key material for session cookies. Rotating it signs everyone out. */
   SESSION_SECRET?: string;
   /** Owner bearer token for `found intake pull`. Unset = pull endpoint fails closed. */
   OWNER_PULL_TOKEN?: string;
   /**
-   * Projection mode of the deployed bundle. When "family-passcode", the site
-   * refuses to serve anything unless FAMILY_PASSCODE is also set.
+   * Projection mode of the deployed bundle. Any value other than
+   * "public-strict" (typos included) makes the site refuse to serve anything
+   * unless FAMILY_PASSCODE is also set.
    */
   ARCHIVE_MODE?: string;
 }

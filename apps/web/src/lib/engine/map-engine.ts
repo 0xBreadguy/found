@@ -102,48 +102,49 @@ interface MapPalette {
 }
 
 const PALETTES: Record<AtlasMapTheme, MapPalette> = {
-	// Paper: alabaster sheet, ink points, one vermilion rubric. Arcs run from
-	// faint ink at the origin to full rubric at the destination.
+	// Paper: a cool drafting sheet, archival-ink points, one cyanotype blue. Arcs
+	// run from faint ink at the origin to full blue at the destination. The blue
+	// is the app's `--accent` (#1D549F); MapLibre paint cannot read CSS variables.
 	paper: {
-		ocean: '#f4f2ed',
-		landFill: '#e7e3da',
-		landBorder: '#aaa397',
-		graticule: 'rgba(42, 38, 33, 0.09)',
-		haloFill: 'rgba(42, 38, 33, 0.07)',
-		haloStroke: 'rgba(42, 38, 33, 0.34)',
-		haloExactStroke: 'rgba(42, 38, 33, 0.6)',
-		arcCasing: 'rgba(244, 242, 237, 0.8)',
-		arcStart: 'rgba(42, 38, 33, 0.22)',
-		arcMid: 'rgba(120, 52, 30, 0.72)',
-		arcEnd: '#bf3a1c',
-		clusterOuter: 'rgba(42, 38, 33, 0.13)',
-		clusterInner: '#24211d',
-		pointFill: '#24211d',
-		pointStroke: '#f4f2ed',
-		pointHighlight: '#bf3a1c',
-		pmtilesLine: 'rgba(42, 38, 33, 0.26)',
-		pmtilesWater: 'rgba(190, 198, 204, 0.4)'
+		ocean: '#f5f6f8',
+		landFill: '#e6e8ec',
+		landBorder: '#a3a8b1',
+		graticule: 'rgba(29, 33, 41, 0.08)',
+		haloFill: 'rgba(29, 84, 159, 0.06)',
+		haloStroke: 'rgba(29, 33, 41, 0.32)',
+		haloExactStroke: 'rgba(29, 33, 41, 0.58)',
+		arcCasing: 'rgba(245, 246, 248, 0.82)',
+		arcStart: 'rgba(29, 33, 41, 0.2)',
+		arcMid: 'rgba(40, 100, 180, 0.74)',
+		arcEnd: '#1d549f',
+		clusterOuter: 'rgba(29, 33, 41, 0.12)',
+		clusterInner: '#1d2129',
+		pointFill: '#1d2129',
+		pointStroke: '#f5f6f8',
+		pointHighlight: '#1d549f',
+		pmtilesLine: 'rgba(29, 33, 41, 0.24)',
+		pmtilesWater: 'rgba(176, 194, 218, 0.42)'
 	},
-	// Obsidian: graphite-black sheet, the same rubric lifted for contrast.
+	// Obsidian: blue-black sheet, the same blue lifted for contrast (#6BA3F5).
 	obsidian: {
-		ocean: '#131416',
-		landFill: '#1e2023',
-		landBorder: '#43474d',
-		graticule: 'rgba(236, 234, 228, 0.07)',
-		haloFill: 'rgba(236, 234, 228, 0.07)',
-		haloStroke: 'rgba(236, 234, 228, 0.32)',
-		haloExactStroke: 'rgba(236, 234, 228, 0.6)',
-		arcCasing: 'rgba(19, 20, 22, 0.82)',
-		arcStart: 'rgba(236, 234, 228, 0.2)',
-		arcMid: 'rgba(214, 122, 88, 0.72)',
-		arcEnd: '#ee7a52',
-		clusterOuter: 'rgba(236, 234, 228, 0.15)',
-		clusterInner: '#eceae4',
-		pointFill: '#eceae4',
-		pointStroke: '#131416',
-		pointHighlight: '#ee7a52',
-		pmtilesLine: 'rgba(236, 234, 228, 0.22)',
-		pmtilesWater: 'rgba(40, 46, 54, 0.5)'
+		ocean: '#111318',
+		landFill: '#1c1f26',
+		landBorder: '#424855',
+		graticule: 'rgba(230, 234, 242, 0.07)',
+		haloFill: 'rgba(107, 163, 245, 0.07)',
+		haloStroke: 'rgba(230, 234, 242, 0.3)',
+		haloExactStroke: 'rgba(230, 234, 242, 0.58)',
+		arcCasing: 'rgba(17, 19, 24, 0.84)',
+		arcStart: 'rgba(230, 234, 242, 0.2)',
+		arcMid: 'rgba(84, 136, 214, 0.76)',
+		arcEnd: '#6ba3f5',
+		clusterOuter: 'rgba(230, 234, 242, 0.15)',
+		clusterInner: '#e6eaf2',
+		pointFill: '#e6eaf2',
+		pointStroke: '#111318',
+		pointHighlight: '#6ba3f5',
+		pmtilesLine: 'rgba(230, 234, 242, 0.22)',
+		pmtilesWater: 'rgba(38, 48, 66, 0.55)'
 	}
 };
 
@@ -699,6 +700,10 @@ export function createAtlasMap(
 	let activePmtilesUrl: string | null = options.pmtilesUrl ?? null;
 	let activePmtilesName: string | null = options.pmtilesUrl ? 'hosted-extract.pmtiles' : null;
 	let activePmtilesLayers: string[] = [];
+	/** Keys this map registered on the shared protocol, so it can take them back. */
+	const ownedPmtilesKeys = new Set<string>();
+	/** Data arrived before the style's sources existed, or the style was just replaced. */
+	let pendingSync = false;
 
 	const map = new maplibregl.Map({
 		container,
@@ -718,6 +723,19 @@ export function createAtlasMap(
 
 	const syncSources = () => {
 		if (!latestBundle) return;
+		const placesSrc = map.getSource('found-places') as GeoJSONSource | undefined;
+		const halosSrc = map.getSource('found-halos') as GeoJSONSource | undefined;
+		const corridorsSrc = map.getSource('found-corridors') as GeoJSONSource | undefined;
+		// `isStyleLoaded()` is also false while tiles or a previous `setData` are
+		// still settling, so it cannot gate updates: during a filter drag or
+		// playback that dropped frames and left the map a step behind. A source
+		// that exists accepts data; only a missing one has to wait.
+		if (!placesSrc || !halosSrc || !corridorsSrc) {
+			pendingSync = true;
+			return;
+		}
+		pendingSync = false;
+
 		const { placesFc, halosFc, corridorsFc, corridorCoords } = buildFilteredMapGeoJson(
 			latestBundle,
 			latestFilters
@@ -730,27 +748,25 @@ export function createAtlasMap(
 		};
 		lastCorridorCoords = corridorCoords;
 
-		const placesSrc = map.getSource('found-places') as GeoJSONSource | undefined;
-		const halosSrc = map.getSource('found-halos') as GeoJSONSource | undefined;
-		const corridorsSrc = map.getSource('found-corridors') as GeoJSONSource | undefined;
-
-		placesSrc?.setData(placesFc);
-		halosSrc?.setData(halosFc);
-		corridorsSrc?.setData(corridorsFc);
+		placesSrc.setData(placesFc);
+		halosSrc.setData(halosFc);
+		corridorsSrc.setData(corridorsFc);
 	};
 
-	const attachPmtilesLayers = async (pmtilesKeyUrl: string, archive?: PMTiles) => {
-		if (!map.isStyleLoaded()) return;
+	const releasePmtiles = () => {
+		for (const key of ownedPmtilesKeys) protocol.tiles.delete(key);
+		ownedPmtilesKeys.clear();
+	};
 
-		// Remove previous optional overlay layers/source
+	const detachPmtilesLayers = () => {
 		for (const layerId of activePmtilesLayers) {
 			if (map.getLayer(layerId)) map.removeLayer(layerId);
 		}
 		activePmtilesLayers = [];
-		if (map.getSource('found-pmtiles')) {
-			map.removeSource('found-pmtiles');
-		}
+		if (map.getSource('found-pmtiles')) map.removeSource('found-pmtiles');
+	};
 
+	const attachPmtilesLayers = async (pmtilesKeyUrl: string, archive?: PMTiles) => {
 		const palette = PALETTES[currentTheme];
 		let vectorLayerIds: string[] = [];
 		let isRaster = false;
@@ -773,6 +789,9 @@ export function createAtlasMap(
 			}
 		}
 
+		// The awaits above can interleave with a theme change or a newer file.
+		if (pmtilesKeyUrl !== activePmtilesUrl) return;
+		detachPmtilesLayers();
 		const beforeLayerId = map.getLayer('found-halos-fill') ? 'found-halos-fill' : undefined;
 
 		if (isRaster) {
@@ -905,15 +924,20 @@ export function createAtlasMap(
 		options.onReady?.();
 	});
 
+	// Reconcile data that could not be applied when it arrived.
+	const reconcile = () => {
+		if (pendingSync) syncSources();
+	};
+	map.on('styledata', reconcile);
+	map.on('idle', reconcile);
+
 	return {
 		map,
 
 		setData(bundle: PublishedBundle, filters: AtlasMapFilters = {}) {
 			latestBundle = bundle;
 			latestFilters = filters;
-			if (map.isStyleLoaded()) {
-				syncSources();
-			}
+			syncSources();
 		},
 
 		flyToPlace(place: Place, flyOptions = {}) {
@@ -960,6 +984,8 @@ export function createAtlasMap(
 			if (theme === currentTheme) return;
 			currentTheme = theme;
 			map.setStyle(buildOfflineStyle(currentTheme, currentProjection, worldGeoJsonUrl));
+			// The new style declares its sources empty; refill them once it settles.
+			pendingSync = true;
 		},
 
 		setProjection(projection: AtlasMapProjection) {
@@ -970,14 +996,8 @@ export function createAtlasMap(
 
 		async loadLocalPmtiles(file: File) {
 			const archive = new PMTiles(new FileSource(file));
-			const key = `local-${Date.now()}-${file.name}`;
-			protocol.add(archive);
-			// Register by archive.source.getKey()
-			const archiveUrl = archive.source.getKey();
-			activePmtilesArchive = archive;
-			activePmtilesUrl = archiveUrl || key;
-			activePmtilesName = file.name;
-
+			// Reading the header proves this is a PMTiles archive. Anything else
+			// throws here, before it is registered or replaces a working basemap.
 			const header = await archive.getHeader();
 			const bounds: [number, number, number, number] = [
 				header.minLon,
@@ -986,8 +1006,29 @@ export function createAtlasMap(
 				header.maxLat
 			];
 
-			if (map.isStyleLoaded()) {
-				await attachPmtilesLayers(activePmtilesUrl, archive);
+			// The protocol resolves `pmtiles://<key>` by the archive's own key.
+			const key = archive.source.getKey();
+			detachPmtilesLayers();
+			releasePmtiles();
+			protocol.add(archive);
+			ownedPmtilesKeys.add(key);
+			activePmtilesArchive = archive;
+			activePmtilesUrl = key;
+			activePmtilesName = file.name;
+
+			try {
+				// Layers can only be added to a settled style; mid-load, wait for it.
+				if (!map.isStyleLoaded()) {
+					await new Promise<void>((resolve) => void map.once('idle', () => resolve()));
+				}
+				await attachPmtilesLayers(key, archive);
+			} catch (err) {
+				detachPmtilesLayers();
+				releasePmtiles();
+				activePmtilesArchive = null;
+				activePmtilesUrl = null;
+				activePmtilesName = null;
+				throw err;
 			}
 
 			if (
@@ -1025,6 +1066,7 @@ export function createAtlasMap(
 		},
 
 		destroy() {
+			releasePmtiles();
 			map.remove();
 		}
 	};

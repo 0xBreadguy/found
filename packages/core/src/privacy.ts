@@ -1,4 +1,4 @@
-import { scanner, isPublicMediaPath } from "./pii";
+import { collectProtectedLivingNames, scanner, isPublicMediaPath } from "./pii";
 export { scanTextForPii } from "./pii";
 import {
   assertSupportedSchemaVersion,
@@ -76,11 +76,12 @@ function livingSolver(archive: PrivateArchive, referenceYear: number, maxAge: nu
   for (const person of archive.people) record(person.id, person.birth);
   for (const event of archive.events)
     for (const id of event.personIds) {
+      if (event.privateOnly) continue;
       if (event.personIds.length !== 1) continue;
       if (event.kind === "birth" && !["disputed", "candidate"].includes(event.epistemic))
         record(id, event.date);
       if (
-        event.kind === "death" &&
+        (event.kind === "death" || (event.kind === "burial" && event.date)) &&
         !["disputed", "candidate"].includes(event.epistemic) &&
         (!event.date || (event.date.latestYear != null && event.date.latestYear <= referenceYear))
       )
@@ -155,20 +156,17 @@ export function projectToPublicBundle(
   for (const p of archive.people) {
     for (const identifier of p.privateIdentifiers ?? [])
       if (identifier.value.length >= 4) names.push(identifier.value);
-    if (resolve(p) === "deceased") historical.add(p.id);
+    if (!p.restriction && resolve(p) === "deceased") historical.add(p.id);
     else {
       living.add(p.id);
-      if (policy.mode !== "family-passcode" || p.consentedForFamilyView !== true) {
+      if (p.restriction || policy.mode !== "family-passcode" || p.consentedForFamilyView !== true) {
         hidden.add(p.id);
-        names.push(p.displayName, ...(p.nameVariants ?? []));
-        if (p.givenName && p.surname) names.push(p.givenName + " " + p.surname);
-        if (p.givenName && p.maidenName) names.push(p.givenName + " " + p.maidenName);
         continue;
       }
     }
     visible.add(p.id);
   }
-  const scan = scanner(names);
+  const scan = scanner(names.concat(collectProtectedLivingNames(archive.people, hidden)));
   const clean = (s?: string): s is string => typeof s === "string" && !!s.trim() && scan(s).clean;
   const text = (s?: string) => (clean(s) ? s : undefined);
   const reviewed = (r?: ReviewedText) => (r && verifyReviewedText(r) ? text(r.text) : undefined);
@@ -306,7 +304,7 @@ export function projectToPublicBundle(
       };
     });
   const events = archive.events
-    .filter((e) => e.personIds.length && e.personIds.every((id) => historical.has(id)))
+    .filter((e) => !e.privateOnly && e.personIds.length && e.personIds.every((id) => historical.has(id)))
     .map((e) => ({
       id: e.id,
       personIds: e.personIds.slice(),
@@ -326,7 +324,7 @@ export function projectToPublicBundle(
       !m.mentions.every((id) => visible.has(id)) ||
       !clean(m.src) ||
       !isPublicMediaPath(m.src) ||
-      m.exifStripped === false
+      m.exifStripped !== true
     )
       return [];
     const hasLiving = m.mentions.some((id) => living.has(id));

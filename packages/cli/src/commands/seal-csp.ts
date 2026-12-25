@@ -32,11 +32,13 @@ export function inlineScriptHashes(html: string): string[] {
 /** Rewrites every `script-src` directive in a _headers file to carry exactly `hashes`. */
 export function sealHeaders(headers: string, hashes: readonly string[]): string {
   let sealed = 0;
-  const out = headers.replace(/(script-src)([^;\n]*)/g, (_match, directive: string, sources: string) => {
-    sealed++;
-    const kept = sources.split(/\s+/).filter((source) => source !== "" && !source.startsWith("'sha256-"));
-    return [directive, ...kept, ...hashes].join(" ");
-  });
+  const out = headers.replace(/^[ \t]*Content-Security-Policy:[^\r\n]*/gim, (line) =>
+    line.replace(/([:;][ \t]*script-src)(?=[ \t;]|$)([^;]*)/gi, (_match, directive: string, sources: string) => {
+      sealed++;
+      const kept = sources.split(/\s+/).filter((source) => source !== "" && !source.startsWith("'sha256-"));
+      return [directive, ...kept, ...hashes].join(" ");
+    }),
+  );
   if (sealed === 0) throw new CliError("_headers has no script-src directive to seal.");
   return out;
 }

@@ -1,4 +1,13 @@
-import { checkPasscode, createSessionToken, isAuthRequired, isMisconfigured, safeNextPath, sessionCookie } from "../../lib/auth";
+import {
+  MISCONFIGURED_MESSAGE,
+  checkPasscode,
+  createSessionToken,
+  isAuthRequired,
+  isMisconfigured,
+  limitAttempts,
+  safeNextPath,
+  sessionCookie,
+} from "../../lib/auth";
 import { renderGatePage } from "../../lib/gate-page";
 import { apiError, isCrossOrigin, json, methodNotAllowed, readBodyCapped, redirect } from "../../lib/http";
 import type { PagesContext } from "../../types";
@@ -42,12 +51,19 @@ export async function onRequest({ request, env }: PagesContext): Promise<Respons
   if (isMisconfigured(env)) {
     return isForm
       ? renderGatePage({ notice: "misconfigured" })
-      : apiError(503, "misconfigured", "ARCHIVE_MODE is family-passcode but FAMILY_PASSCODE is not set.");
+      : apiError(503, "misconfigured", MISCONFIGURED_MESSAGE);
   }
   if (!isAuthRequired(env)) {
     return isForm ? redirect(next, 303) : json({ ok: true, authRequired: false, authenticated: true });
   }
-  if (!(await checkPasscode(env, passcode))) {
+  const attempt = await limitAttempts(request, () => checkPasscode(env, passcode));
+  if (!attempt.ok && attempt.retryAfterSeconds !== null) {
+    const headers = { "Retry-After": String(attempt.retryAfterSeconds) };
+    return isForm
+      ? renderGatePage({ next, notice: "rate_limited", status: 429, headers })
+      : apiError(429, "rate_limited", "Too many attempts. Wait a few minutes, then try again.", headers);
+  }
+  if (!attempt.ok) {
     return isForm
       ? renderGatePage({ next, notice: "invalid_passcode" })
       : apiError(401, "invalid_passcode", "That passcode didn’t match.");

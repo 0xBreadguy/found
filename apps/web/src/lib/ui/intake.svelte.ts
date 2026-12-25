@@ -21,9 +21,13 @@ type Submission =
 /** Who is contributing — remembered for the session so nobody retypes it. */
 export const contributor = $state({ name: '', relation: '' });
 
-/** True when a family intake worker is deployed behind this archive. */
+/**
+ * True when a contribution would be sent to the family's review queue. A tree
+ * opened from this device is never the hosted family archive, so a note about
+ * it must not land in that family's inbox: it becomes a local receipt instead.
+ */
 export function intakeIsLive(): boolean {
-	return archiveStore.intakeStatus.intakeEnabled;
+	return archiveStore.intakeStatus.intakeEnabled && archiveStore.sourceKind !== 'local-file';
 }
 
 /**

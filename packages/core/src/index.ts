@@ -6,3 +6,4 @@ export * from "./audit";
 export * from "./gedcom";
 export * from "./genealogy-adapter";
 export * from "./demo-dataset";
+export { collectProtectedLivingNames, redactPii, streetAddressPattern } from "./pii";

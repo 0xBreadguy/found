@@ -58,9 +58,12 @@
 		vertical-align: middle;
 		white-space: nowrap;
 	}
-	.tier--1,
-	.tier--2 {
+	/* Tier I owns the blue. Tier II is the same hue, hollow and quiet. */
+	.tier--1 {
 		color: var(--accent);
+	}
+	.tier--2 {
+		color: var(--accent-quiet);
 	}
 	.tier--3 {
 		color: var(--ink-2);

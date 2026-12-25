@@ -6,6 +6,8 @@ export interface IntakeStatus {
 	authenticated: boolean;
 	mode: 'worker' | 'static';
 	maxUploadBytes?: number;
+	/** Ceiling on one whole submission: every attachment plus the form itself. */
+	maxRequestBytes?: number;
 	maxFiles?: number;
 	acceptedTypes?: string[];
 }
@@ -86,6 +88,7 @@ export async function fetchIntakeStatus(): Promise<IntakeStatus> {
 			authenticated: Boolean(data.authenticated),
 			mode: data.intakeEnabled ? 'worker' : 'static',
 			maxUploadBytes: typeof data.maxUploadBytes === 'number' ? data.maxUploadBytes : undefined,
+			maxRequestBytes: typeof data.maxRequestBytes === 'number' ? data.maxRequestBytes : undefined,
 			maxFiles: typeof data.maxFiles === 'number' ? data.maxFiles : undefined,
 			acceptedTypes: Array.isArray(data.acceptedTypes) ? data.acceptedTypes : undefined
 		};

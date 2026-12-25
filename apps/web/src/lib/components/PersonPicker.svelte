@@ -112,7 +112,9 @@
 				</button>
 			</li>
 		{:else}
-			<li class="picker-empty">No one in the archive matches “{query}”.</li>
+			<li class="picker-empty">
+				{query.trim() ? `No one in the archive matches “${query.trim()}”.` : 'Type a name to search the archive.'}
+			</li>
 		{/each}
 	</ul>
 </div>
