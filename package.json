@@ -13,7 +13,7 @@
     "dev": "bun --filter @found/web dev",
     "build": "bun --filter @found/core build && bun --filter @found/web build",
     "typecheck": "bun --filter @found/core typecheck && bun --filter @found/cli typecheck && bun --filter @found/verify typecheck && bun --filter @found/web typecheck",
-    "test": "bun test packages/core packages/cli packages/verify/test/verify.test.ts",
+    "test": "bun test packages/core packages/cli packages/verify/test/verify.test.ts apps/web/test",
     "verify:ts": "bun run typecheck && bun run test && bun run packages/verify/src/canary-scan.ts",
     "verify:oracle": "bun test packages/verify/test/oracle.test.ts && bun run packages/verify/src/run-all.ts",
     "verify:moon": "cd packages/oracle-moonbit && moon test",
