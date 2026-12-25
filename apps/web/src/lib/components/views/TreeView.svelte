@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import type { PublicPerson } from '@found/core/schema';
+	import type { EpistemicGrade, PublicPerson } from '@found/core/schema';
 	import Icon, { type IconName } from '../Icon.svelte';
 	import ConfidenceMeter from '../ConfidenceMeter.svelte';
 	import TierMark from '../TierMark.svelte';
@@ -17,6 +17,9 @@
 	import { archiveStore } from '$lib/stores/archive.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
 	import {
+		GRADE_LABEL,
+		GRADE_NOTE,
+		GRADE_ORDER,
 		cleanName,
 		easeStandard,
 		fmtInt,
@@ -103,6 +106,10 @@
 		tier: Tier | null;
 		conf: NodeConfidenceStrength;
 		step: string;
+		/** Path mode: how well the link from the rung above is evidenced. */
+		stepGrade: EpistemicGrade | undefined;
+		/** Path mode: the link touches a living relative, so it is withheld rather than graded. */
+		stepWithheld: boolean;
 		/** Ancestors hidden beyond this node (0 when its parents are drawn). */
 		beyond: number;
 	}
@@ -149,6 +156,11 @@
 				2
 			);
 			const step = isPath && index > 0 ? steps[index - 1] : undefined;
+			const above = step ? personById(step.fromPersonId) : undefined;
+			const stepWithheld = Boolean(
+				step &&
+					(person.isLiving || person.isRedactedPlaceholder || above?.isLiving || above?.isRedactedPlaceholder)
+			);
 			const atEdge =
 				!isPath &&
 				!isFan &&
@@ -169,6 +181,8 @@
 				tier: tierFor(person.id),
 				conf: confFor(person),
 				step: step ? STEP_WORD[step.direction] : '',
+				stepGrade: stepWithheld ? undefined : step?.epistemic,
+				stepWithheld,
 				beyond: atEdge ? ancestorCount(person.id) : 0
 			};
 		});
@@ -365,6 +379,73 @@
 
 	// --- Generation axis (screen-pinned ruler) ---
 
+	// A pedigree has 2ⁿ ancestor slots n generations above the focal person.
+	// The ruler reports how many of them the archive can actually name, counted
+	// from the whole record rather than the window on screen. An ancestor reached
+	// by two lines (pedigree collapse) fills both of the slots they occupy.
+	const pedigreeParents = $derived.by(() => {
+		const known = new Set(bundle.people.map((p) => p.id));
+		const rank = { biological_parent: 0, adoptive_parent: 1, step_parent: 2 } as const;
+		const links = new Map<string, Array<{ id: string; rank: number }>>();
+		for (const rel of bundle.relationships) {
+			if (rel.kind === 'spouse' || rel.kind === 'partner') continue;
+			if (!known.has(rel.fromId) || !known.has(rel.toId)) continue;
+			const list = links.get(rel.toId) ?? [];
+			if (list.some((link) => link.id === rel.fromId)) continue;
+			list.push({ id: rel.fromId, rank: rank[rel.kind] ?? 3 });
+			links.set(rel.toId, list);
+		}
+		const map = new Map<string, string[]>();
+		for (const [childId, list] of links) {
+			map.set(
+				childId,
+				list
+					.sort((a, b) => a.rank - b.rank)
+					.slice(0, 2)
+					.map((link) => link.id)
+			);
+		}
+		return map;
+	});
+
+	const completeness = $derived.by(() => {
+		const levels = new Map<number, { filled: number; slots: number }>();
+		let level = new Map<string, number>([[rootId, 1]]);
+		for (let up = 1; up <= 40; up++) {
+			const next = new Map<string, number>();
+			let filled = 0;
+			for (const [id, lines] of level) {
+				for (const parentId of pedigreeParents.get(id) ?? []) {
+					next.set(parentId, (next.get(parentId) ?? 0) + lines);
+					filled += lines;
+				}
+			}
+			if (filled === 0) break;
+			levels.set(up, { filled, slots: 2 ** up });
+			level = next;
+		}
+		return levels;
+	});
+
+	const SLOT_COMPACT = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 0 });
+	const fmtSlots = (n: number) => (n >= 10_000 ? SLOT_COMPACT.format(n) : fmtInt(n));
+
+	/** The deepest generation in which every ancestor slot is filled, and the first that is not. */
+	const completeTo = $derived.by(() => {
+		let full = 0;
+		while (completeness.get(full + 1)?.filled === 2 ** (full + 1)) full += 1;
+		const gap = completeness.get(full + 1);
+		const base = rootPerson?.generation;
+		const name = (up: number) => (base !== undefined ? `G${base + up}` : `+${up}`);
+		return {
+			full,
+			label: full > 0 ? `Complete to ${name(full)}` : '',
+			title: gap
+				? `Every ancestor is named through ${name(full)}; ${name(full + 1)} has ${fmtInt(gap.filled)} of ${fmtInt(gap.slots)}.`
+				: `Every ancestor is named through ${name(full)}; nothing is recorded beyond it.`
+		};
+	});
+
 	const axis = $derived.by(() => {
 		if (isFan || isPath) return [];
 		const levels = new Map<number, { pos: number; gens: Map<number, number>; years: number[] }>();
@@ -389,11 +470,19 @@
 				const abs = [...level.gens.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
 				const years = level.years.sort((a, b) => a - b);
 				const median = years.length > 0 ? years[Math.floor(years.length / 2)]! : undefined;
+				const slots = rel > 0 && mode !== 'descendant' ? completeness.get(rel) : undefined;
 				return {
 					rel,
 					pos: level.pos,
 					label: abs !== undefined ? `G${abs}` : rel === 0 ? 'Focus' : rel > 0 ? `+${rel}` : `${rel}`,
-					era: median !== undefined ? `${Math.floor(median / 10) * 10}s` : ''
+					era: median !== undefined ? `${Math.floor(median / 10) * 10}s` : '',
+					frac: slots
+						? {
+								text: `${fmtInt(slots.filled)}/${fmtSlots(slots.slots)}`,
+								share: slots.filled / slots.slots,
+								full: slots.filled === slots.slots
+							}
+						: null
 				};
 			})
 			.sort((a, b) => a.pos - b.pos);
@@ -401,6 +490,58 @@
 	const axisGap = $derived(
 		axis.length > 1 ? Math.abs(axis[1]!.pos - axis[0]!.pos) * cam.k : 999
 	);
+	const axisHasSlots = $derived(axis.some((tick) => tick.frac));
+
+	// --- Relationship path: a lineage is only as certain as its least certain link ---
+
+	const weakest = $derived.by(() => {
+		const path = layout.relationshipPath;
+		if (!isPath || !path?.found || path.steps.length === 0) return null;
+		interface Link {
+			index: number;
+			rank: number;
+			floor: number;
+			grade: EpistemicGrade;
+			from: PublicPerson;
+			to: PublicPerson;
+			direction: 'parent' | 'child' | 'spouse';
+		}
+		let found: Link | undefined;
+		for (const [index, step] of path.steps.entries()) {
+			const from = personById(step.fromPersonId);
+			const to = personById(step.toPersonId);
+			if (!from || !to) continue;
+			// Links to living relatives are withheld, not graded.
+			if (from.isLiving || to.isLiving || from.isRedactedPlaceholder || to.isRedactedPlaceholder) continue;
+			const rank = GRADE_ORDER.indexOf(step.epistemic);
+			// Imports often grade every link alike; the thinner-evidenced end breaks the tie.
+			const floor = Math.min(confFor(from).score, confFor(to).score);
+			if (!found || rank > found.rank || (rank === found.rank && floor < found.floor)) {
+				found = { index, rank, floor, grade: step.epistemic, from, to, direction: step.direction };
+			}
+		}
+		if (!found) return null;
+		const [elder, younger] =
+			found.direction === 'parent' ? [found.to, found.from] : [found.from, found.to];
+		const thinner = confFor(found.from).score <= confFor(found.to).score ? found.from : found.to;
+		return {
+			...found,
+			total: path.steps.length,
+			elder,
+			younger,
+			/** The record that would settle a parent link belongs to the child. */
+			subject: found.direction === 'spouse' ? thinner : younger,
+			sound: found.rank === 0 && found.floor >= 88
+		};
+	});
+
+	function inspectWeakest() {
+		if (!weakest) return;
+		ui.openPerson(weakest.subject.id);
+		stageEl
+			?.querySelector('[data-weakest]')
+			?.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+	}
 
 	// --- Camera ---
 
@@ -984,6 +1125,9 @@
 			{#if !isPath}
 				<span>+{layout.maxGenerationUp}{#if layout.maxGenerationDown > 0}/−{layout.maxGenerationDown}{/if} gen</span>
 			{/if}
+			{#if axisHasSlots && completeTo.full > 0}
+				<span title={completeTo.title}>{completeTo.label}</span>
+			{/if}
 			{#if layout.repeatOccurrenceCount > 0}
 				<span title="The same ancestor reached by more than one line (pedigree collapse)">
 					{layout.repeatOccurrenceCount} repeat
@@ -1011,13 +1155,76 @@
 	>
 		{#if isPath}
 			<div class="ladder scroll-y" data-no-pan style:padding-left="{leftInset}px">
+				{#if weakest}
+					<section class={['weak', weakest.sound && 'sound']} data-grade={weakest.grade} aria-label="Weakest link in this relationship">
+						<p class="kicker weak-kicker">
+							{#if weakest.sound}
+								Evidence along the path
+							{:else}
+								Weakest link&ensp;·&ensp;step {weakest.index + 1} of {weakest.total}
+							{/if}
+						</p>
+						{#if weakest.sound}
+							<p class="weak-title serif">Every graded link is verified.</p>
+							<p class="weak-text">
+								All {weakest.total} steps between these two people rest on primary records that were seen
+								and matched.
+							</p>
+						{:else}
+							<p class="weak-title serif">
+								{#if weakest.direction === 'spouse'}
+									{cleanName(weakest.from.displayName)} <span class="weak-rel">married</span>
+									{cleanName(weakest.to.displayName)}
+								{:else}
+									{cleanName(weakest.elder.displayName)} <span class="weak-rel">as parent of</span>
+									{cleanName(weakest.younger.displayName)}
+								{/if}
+							</p>
+							<p class="weak-text">
+								Graded <strong>{GRADE_LABEL[weakest.grade]}</strong> — {GRADE_NOTE[weakest.grade].toLowerCase()}.
+								The whole relationship is only as certain as this one step.
+							</p>
+							<div class="weak-foot">
+								<span class="weak-meter">
+									<span class="weak-who truncate">{cleanName(weakest.subject.displayName)}</span>
+									<ConfidenceMeter conf={confFor(weakest.subject)} variant="score" size="sm" />
+								</span>
+								<span class="weak-actions">
+									<button type="button" class="btn btn--sm" onclick={inspectWeakest}>
+										<Icon name="target" size={13} />
+										Inspect link
+									</button>
+									<button
+										type="button"
+										class="btn btn--sm btn--primary"
+										onclick={() => ui.openIntake('submit-document', { personId: weakest.subject.id })}
+									>
+										<Icon name="upload" size={13} />
+										Contribute evidence
+									</button>
+								</span>
+							</div>
+						{/if}
+					</section>
+				{/if}
 				<ol class="rungs">
 					{#each vnodes as v, i (v.id)}
+						{const weak = $derived(i > 0 && weakest !== null && !weakest.sound && weakest.index === i - 1)}
 						<li class="rung">
 							{#if i > 0}
-								<div class="rung-step" aria-hidden="true">
+								<div
+									class={['rung-step', weak && 'weakest']}
+									data-grade={v.stepGrade}
+									data-weakest={weak ? '' : undefined}
+								>
 									<Icon name={v.step === 'child' ? 'arrow-down' : v.step === 'spouse' ? 'swap' : 'arrow-up'} size={12} />
 									<span class="kicker">{v.step === 'spouse' ? 'married' : `${v.step} of the above`}</span>
+									{#if v.stepGrade}
+										<span class="step-grade">{GRADE_LABEL[v.stepGrade]}</span>
+									{:else if v.stepWithheld}
+										<span class="step-grade">Living, not graded</span>
+									{/if}
+									{#if weak}<span class="tag tag--solid">Weakest link</span>{/if}
 								</div>
 							{/if}
 							<div class="rung-row">
@@ -1210,16 +1417,20 @@
 
 		<!-- Generation ruler -->
 		{#if axis.length > 0}
-			<div class={['axis', vertical ? 'axis--y' : 'axis--x']} aria-hidden="true">
+			<div class={['axis', vertical ? 'axis--y' : 'axis--x', axisHasSlots && 'axis--slots']} aria-hidden="true">
 				{#each axis as tick, i (tick.rel)}
 					{#if axisGap >= 34 || i % Math.ceil(34 / Math.max(axisGap, 4)) === 0}
+						{const showFrac = $derived(tick.frac !== null && (vertical ? axisGap >= 30 : axisGap >= 72))}
 						<span
-							class={['tick num', tick.rel === 0 && 'focus']}
+							class={['tick num', tick.rel === 0 && 'focus', showFrac && 'has-frac']}
 							style:translate={vertical
 								? `0 ${cam.y + tick.pos * cam.k}px`
 								: `${cam.x + tick.pos * cam.k}px 0`}
 						>
-							<b>{tick.label}</b>{#if tick.era && axisGap >= 96 && !vertical}<i>{tick.era}</i>{/if}
+							<b>{tick.label}</b>{#if showFrac && tick.frac}<span class={['frac', tick.frac.full && 'full']}><span class="frac-dot">·</span>{tick.frac.text}</span>{/if}{#if tick.era && axisGap >= (showFrac ? 168 : 96) && !vertical}<i>{tick.era}</i>{/if}
+							{#if showFrac && tick.frac && !vertical}
+								<span class="frac-meter"><span style:width="{tick.frac.share * 100}%"></span></span>
+							{/if}
 						</span>
 					{/if}
 				{/each}
@@ -2124,6 +2335,51 @@
 	.tick.focus b {
 		color: var(--accent);
 	}
+	/* Documented ancestors against the 2ⁿ a full pedigree would hold. */
+	.frac {
+		letter-spacing: 0.02em;
+		color: var(--ink-3);
+	}
+	.frac.full {
+		color: var(--ink);
+	}
+	.frac-dot {
+		margin: 0 6px 0 -1px;
+		color: var(--ink-3);
+	}
+	.frac-meter {
+		position: absolute;
+		left: 50%;
+		top: 17px;
+		width: 56px;
+		height: 2px;
+		translate: -50% 0;
+		background: var(--line-strong);
+	}
+	.frac-meter span {
+		display: block;
+		height: 100%;
+		background: var(--ink);
+	}
+	.axis--y.axis--slots {
+		width: 62px;
+	}
+	.axis--y.axis--slots .tick {
+		width: 62px;
+	}
+	.axis--y .tick.has-frac {
+		top: -12px;
+		flex-direction: column;
+		align-items: center;
+		gap: 1px;
+		line-height: 1.2;
+	}
+	.axis--y .frac {
+		font-size: 9px;
+	}
+	.axis--y .frac-dot {
+		display: none;
+	}
 
 	/* --- Floating chrome --- */
 	.path-banner {
@@ -2195,6 +2451,102 @@
 	}
 	.rung-step .kicker {
 		color: var(--ink-3);
+	}
+	/* The thread itself carries the grade: solid, dashed, dotted. */
+	.rung-step[data-grade='likely'] {
+		border-left-style: dashed;
+	}
+	.rung-step[data-grade='candidate'],
+	.rung-step[data-grade='disputed'] {
+		border-left-style: dotted;
+		border-left-width: 2px;
+	}
+	.step-grade {
+		font-size: 11px;
+		color: var(--ink-3);
+	}
+	.step-grade::before {
+		content: '·';
+		margin-right: 8px;
+	}
+	.rung-step.weakest {
+		height: 34px;
+	}
+	.rung-step.weakest .step-grade {
+		font-weight: 500;
+		color: var(--ink);
+	}
+	.rung-step .tag {
+		margin-left: auto;
+	}
+
+	.weak {
+		width: min(560px, 100%);
+		margin: 0 auto 22px;
+		padding: 14px 16px 14px 18px;
+		border: 1px solid var(--line-strong);
+		border-radius: 5px;
+		background: var(--surface);
+	}
+	.weak[data-grade='likely'],
+	.weak[data-grade='candidate'],
+	.weak[data-grade='disputed'] {
+		border-style: dashed;
+		border-color: var(--ink-3);
+	}
+	.weak.sound {
+		border-style: solid;
+		border-color: var(--line-strong);
+	}
+	.weak-title {
+		margin-top: 7px;
+		font-size: 20px;
+		line-height: 1.2;
+		letter-spacing: -0.012em;
+		text-wrap: balance;
+	}
+	.weak-rel {
+		font-family: var(--font-sans);
+		font-size: 12.5px;
+		letter-spacing: 0;
+		color: var(--ink-3);
+	}
+	.weak-text {
+		margin-top: 6px;
+		font-size: 13px;
+		line-height: 1.5;
+		color: var(--ink-2);
+		text-wrap: pretty;
+	}
+	.weak-text strong {
+		font-weight: 600;
+		color: var(--ink);
+	}
+	.weak-foot {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 10px 16px;
+		margin-top: 12px;
+		padding-top: 12px;
+		border-top: 1px solid var(--line);
+	}
+	.weak-meter {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		min-width: 0;
+	}
+	.weak-who {
+		max-width: 180px;
+		font-size: 12.5px;
+		font-weight: 500;
+	}
+	.weak-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
 	}
 	.rung-row {
 		display: grid;
@@ -2400,6 +2752,9 @@
 	}
 	.axis--y ~ .controls {
 		right: 54px;
+	}
+	.axis--y.axis--slots ~ .controls {
+		right: 76px;
 	}
 	.zoom {
 		display: flex;
@@ -2693,6 +3048,18 @@
 		.rung-step {
 			margin-left: 34px;
 			padding-left: 14px;
+		}
+		.weak {
+			padding: 12px 14px;
+		}
+		.weak-title {
+			font-size: 18px;
+		}
+		.weak-actions {
+			width: 100%;
+		}
+		.weak-actions .btn {
+			flex: 1;
 		}
 		.rung-card :global(.grade) {
 			display: none;

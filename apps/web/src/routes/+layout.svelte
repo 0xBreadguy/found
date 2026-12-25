@@ -1,5 +1,4 @@
 <script lang="ts">
-	import 'maplibre-gl/dist/maplibre-gl.css';
 	import '../app.css';
 	import { onMount } from 'svelte';
 	import { archiveStore } from '$lib/stores/archive.svelte';

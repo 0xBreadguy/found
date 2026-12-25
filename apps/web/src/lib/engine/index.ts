@@ -1,5 +1,7 @@
 export * from './tree-layout';
-export * from './map-engine';
+// Types only: the runtime (maplibre-gl + pmtiles, ~1.1 MB) is imported directly
+// from './map-engine' by the lazily loaded Atlas view and nowhere else.
+export type * from './map-engine';
 export * from './worker-loader';
 export * from './intake-client';
 export * from './dataset-views';

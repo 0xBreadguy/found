@@ -3,6 +3,7 @@
 	import ConfidenceMeter from './ConfidenceMeter.svelte';
 	import TierMark from './TierMark.svelte';
 	import PersonLine from './PersonLine.svelte';
+	import Portrait from './Portrait.svelte';
 	import type { PersonProfile } from '$lib/engine';
 	import type { Place } from '@found/core/schema';
 	import { archiveStore } from '$lib/stores/archive.svelte';
@@ -22,6 +23,7 @@
 		sourceHeading
 	} from '$lib/ui/format';
 	import { confFor, sigFor } from '$lib/ui/research';
+	import { getPrimaryPortrait } from '$lib/ui/portraits.svelte';
 	import { fadeIn, fadeOut, panelIn, panelOut } from '$lib/ui/motion';
 	import { easeStandard, prefersReducedMotion } from '$lib/ui/format';
 	import type { TransitionConfig } from 'svelte/transition';
@@ -41,6 +43,15 @@
 		archiveStore.bundle?.people.find((p) => p.id === archiveStore.perspectiveRootId)
 	);
 	const kinship = $derived(archiveStore.relationshipPath);
+	const portrait = $derived(getPrimaryPortrait(person.id, archiveStore.bundle));
+
+	/** Opens the portrait among this person's other evidence, so the lightbox can page on. */
+	function openPortrait() {
+		if (!portrait) return;
+		const index = profile.media.findIndex((item) => item.id === portrait.id);
+		if (index >= 0) ui.openLightbox(profile.media, index);
+		else ui.openLightbox([portrait], 0);
+	}
 
 	let bodyEl: HTMLElement | null = $state(null);
 	let peekHeight = $state(170);
@@ -169,16 +180,28 @@
 					</button>
 				</div>
 			</div>
-			<h2 class="name display" title={person.displayName}>{cleanName(person.displayName)}</h2>
-			<p class="vitals num">
-				<span>{lifespan(person)}</span>
-				<span class="dot">·</span>
-				<span>{genLabel(person.generation)}</span>
-				{#if person.ahnentafel}
-					<span class="dot">·</span>
-					<span title="Ahnentafel number">№ {person.ahnentafel}</span>
+			<div class={['ident', portrait && 'has-portrait']}>
+				{#if portrait}
+					<Portrait
+						item={portrait}
+						size={68}
+						onopen={openPortrait}
+						openLabel="Open portrait of {cleanName(person.displayName)}"
+					/>
 				{/if}
-			</p>
+				<div class="ident-text">
+					<h2 class="name display" title={person.displayName}>{cleanName(person.displayName)}</h2>
+					<p class="vitals num">
+						<span>{lifespan(person)}</span>
+						<span class="dot">·</span>
+						<span>{genLabel(person.generation)}</span>
+						{#if person.ahnentafel}
+							<span class="dot">·</span>
+							<span title="Ahnentafel number">№ {person.ahnentafel}</span>
+						{/if}
+					</p>
+				</div>
+			</div>
 			<p class="kin">
 				{#if isRoot}
 					<Icon name="target" size={13} /> Tree is viewed from this person
@@ -554,10 +577,23 @@
 	.expand-btn {
 		display: none;
 	}
-	.name {
+	.ident {
 		margin-top: 8px;
+	}
+	.ident.has-portrait {
+		display: flex;
+		align-items: center;
+		gap: 16px;
+	}
+	.ident-text {
+		min-width: 0;
+	}
+	.name {
 		font-size: 31px;
 		line-height: 1.06;
+	}
+	.has-portrait .name {
+		font-size: 27px;
 	}
 	.vitals {
 		display: flex;
@@ -1059,8 +1095,18 @@
 		.expand-btn {
 			display: inline-grid;
 		}
-		.name {
+		.ident {
 			margin-top: 0;
+		}
+		.ident.has-portrait {
+			gap: 12px;
+			--portrait-w: 44px;
+		}
+		.expanded .ident.has-portrait {
+			--portrait-w: 60px;
+		}
+		.name,
+		.has-portrait .name {
 			font-size: 24px;
 			overflow: hidden;
 			text-overflow: ellipsis;

@@ -796,16 +796,6 @@ svg {
 	}
 }
 
-/* ---------- MapLibre chrome, re-inked ---------- */
-
-.maplibregl-map {
-	font-family: var(--font-sans);
-	background: var(--paper);
-}
-.maplibregl-canvas:focus-visible {
-	outline: none;
-}
-
 /* ---------- Forms (collaboration modals) ---------- */
 
 .form-stack {

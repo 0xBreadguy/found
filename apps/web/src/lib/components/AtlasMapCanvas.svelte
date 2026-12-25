@@ -1,12 +1,13 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import type { Place, PublishedBundle } from '@found/core/schema';
-	import {
-		createAtlasMap,
-		type AtlasMapFilters,
-		type AtlasMapHandle,
-		type AtlasMapProjection,
-		type AtlasMapTheme
+	import 'maplibre-gl/dist/maplibre-gl.css';
+	import { createAtlasMap } from '$lib/engine/map-engine';
+	import type {
+		AtlasMapFilters,
+		AtlasMapHandle,
+		AtlasMapProjection,
+		AtlasMapTheme
 	} from '$lib/engine';
 
 	interface Props {
@@ -101,5 +102,14 @@
 		height: 100%;
 		min-height: 420px;
 		position: relative;
+	}
+	/* MapLibre chrome, re-inked. Scoped so it outranks maplibre-gl.css, which now
+	   arrives with this lazy chunk — after app.css rather than before it. */
+	.atlas-map-canvas:global(.maplibregl-map) {
+		font-family: var(--font-sans);
+		background: var(--paper);
+	}
+	.atlas-map-canvas :global(.maplibregl-canvas:focus-visible) {
+		outline: none;
 	}
 </style>

@@ -4,10 +4,12 @@
 	import ConfidenceMeter from '../ConfidenceMeter.svelte';
 	import TierMark from '../TierMark.svelte';
 	import PersonLine from '../PersonLine.svelte';
+	import Portrait from '../Portrait.svelte';
 	import { archiveStore } from '$lib/stores/archive.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
 	import { TIER_META, cleanName, fmtInt, genLabel, lifespan, shortPlace } from '$lib/ui/format';
 	import { personById } from '$lib/ui/research';
+	import { getPrimaryPortrait } from '$lib/ui/portraits.svelte';
 
 	const TAG_LABEL: Record<FamilyStory['tag'], string> = {
 		'historical-figure': 'Historical figure',
@@ -186,9 +188,17 @@
 						</div>
 						<ul class={['fig-list', `fig-list--${group.tier}`]}>
 							{#each group.list as node (node.person.id)}
+								{const portrait = $derived(getPrimaryPortrait(node.person.id, bundle))}
 								<li>
-									<button type="button" class="fig" onclick={() => ui.openPerson(node.person.id, { expand: true })}>
-										<span class="fig-name serif">{cleanName(node.person.displayName)}</span>
+									<button
+										type="button"
+										class={['fig', portrait && 'has-portrait']}
+										onclick={() => ui.openPerson(node.person.id, { expand: true })}
+									>
+										<span class="fig-name serif">
+											{#if portrait}<Portrait item={portrait} size={group.tier === 1 ? 56 : 40} />{/if}
+											<span>{cleanName(node.person.displayName)}</span>
+										</span>
 										<span class="fig-reason">{node.reason}</span>
 										<span class="num fig-meta">{genLabel(node.person.generation)} · {lifespan(node.person)}</span>
 										<ConfidenceMeter conf={node.confidence} variant="label" size="sm" />
@@ -488,6 +498,16 @@
 		font-size: 19px;
 		line-height: 1.15;
 		letter-spacing: -0.012em;
+	}
+	/* A portrait makes the row taller than its text: centre on it, not the baseline. */
+	.fig.has-portrait {
+		align-items: center;
+	}
+	.has-portrait .fig-name {
+		display: flex;
+		align-items: center;
+		gap: 16px;
+		min-width: 0;
 	}
 	.fig-list--1 .fig-name {
 		font-size: 28px;

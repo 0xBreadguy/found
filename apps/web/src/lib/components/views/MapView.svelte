@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import maplibregl from 'maplibre-gl';
 	import type { EpistemicGrade, PublicPerson } from '@found/core/schema';
 	import AtlasMapCanvas from '../AtlasMapCanvas.svelte';
@@ -16,6 +16,7 @@
 		fmtCoord,
 		fmtInt,
 		precisionLabel,
+		prefersReducedMotion,
 		rankJourneys,
 		shortName,
 		shortPlace,
@@ -156,11 +157,113 @@
 		});
 	}
 	function onLow(value: number) {
+		stopPlay();
 		commitRange([Math.min(value, range[1] - 10), range[1]]);
 	}
 	function onHigh(value: number) {
+		stopPlay();
 		commitRange([range[0], Math.max(value, range[0] + 10)]);
 	}
+	function resetYears() {
+		stopPlay();
+		pendingRange = null;
+		archiveStore.setYearRange(null);
+	}
+
+	// --- Playback: let the archive's years run so the migrations appear in order ---
+
+	/** A century takes a little over three seconds. */
+	const YEARS_PER_SECOND = 30;
+	/** Reduced motion: the same pace, taken in clean quarter-century steps. */
+	const DISCRETE_STEP = 25;
+	const SLIDER_STEP = 5;
+
+	let playing = $state(false);
+	let playFrame = 0;
+	let playTimer: ReturnType<typeof setInterval> | undefined;
+
+	function stopPlay() {
+		if (!playing) return;
+		playing = false;
+		if (playFrame) cancelAnimationFrame(playFrame);
+		playFrame = 0;
+		clearInterval(playTimer);
+		playTimer = undefined;
+	}
+
+	/** Pausing by hand leaves the window on the slider's own grid, where a drag will pick it up. */
+	function pausePlay() {
+		stopPlay();
+		const current = archiveStore.yearRange;
+		if (!current || !extent) return;
+		const snap = (year: number) =>
+			Math.min(extent[1], extent[0] + Math.round((year - extent[0]) / SLIDER_STEP) * SLIDER_STEP);
+		const lo = snap(current[0]);
+		const hi = Math.max(snap(current[1]), lo + 10);
+		archiveStore.setYearRange(lo <= extent[0] && hi >= extent[1] ? null : [lo, Math.min(hi, extent[1])]);
+	}
+
+	function startPlay() {
+		if (!extent || playing) return;
+		const [start, end] = extent;
+		if (end - start < 20) return;
+		if (rangeFrame) cancelAnimationFrame(rangeFrame);
+		rangeFrame = 0;
+		pendingRange = null;
+
+		// A window the reader has set slides forward at its own width. Otherwise
+		// the span opens at the first year and grows, so every earlier migration
+		// stays on the map while the later ones arrive.
+		const current = archiveStore.yearRange;
+		const slide = current !== null && current[0] > start;
+		const width = slide ? current[1] - current[0] : 0;
+		let head: number;
+		if (slide) head = current[1] >= end ? start + width : current[1];
+		else if (current && current[1] < end) head = current[1];
+		else head = start + Math.min(DISCRETE_STEP, end - start);
+
+		const show = (year: number) => {
+			const hi = Math.min(end, Math.round(year));
+			if (!slide && hi >= end) archiveStore.setYearRange(null);
+			else archiveStore.setYearRange([slide ? hi - width : start, hi]);
+			if (hi >= end) stopPlay();
+		};
+
+		playing = true;
+		show(head);
+		if (!playing) return;
+
+		if (prefersReducedMotion()) {
+			playTimer = setInterval(() => {
+				head += DISCRETE_STEP;
+				show(head);
+			}, (DISCRETE_STEP / YEARS_PER_SECOND) * 1000);
+			return;
+		}
+
+		let last = performance.now();
+		let shown = Math.round(head);
+		const frame = (now: number) => {
+			playFrame = 0;
+			if (!playing) return;
+			// A backgrounded tab must not leap decades on its return.
+			head += (Math.min(now - last, 100) / 1000) * YEARS_PER_SECOND;
+			last = now;
+			if (Math.round(head) !== shown) {
+				shown = Math.round(head);
+				show(head);
+			}
+			if (playing) playFrame = requestAnimationFrame(frame);
+		};
+		playFrame = requestAnimationFrame(frame);
+	}
+
+	function togglePlay() {
+		if (playing) pausePlay();
+		else startPlay();
+	}
+
+	onDestroy(stopPlay);
 	const pct = (year: number) =>
 		extent ? ((year - extent[0]) / Math.max(1, extent[1] - extent[0])) * 100 : 0;
 
@@ -456,56 +559,70 @@
 	<!-- Year scrubber -->
 	{#if extent}
 		<div class={['scrubber float', filtered && 'filtered']}>
-			<div class="scrub-head">
-				<span class="kicker">Years</span>
-				<span class="num scrub-range">{range[0]}<span class="dash">—</span>{range[1]}</span>
-				{#if filtered}
-					<button type="button" class="btn btn--sm btn--ghost scrub-reset" onclick={() => archiveStore.setYearRange(null)}>
-						All years
-					</button>
-				{:else}
-					<span class="scrub-note">{fmtInt(bundle.stats.eventCount)} events · drag to filter</span>
-				{/if}
-			</div>
-			<div class="scrub-body">
-				<div class="scrub-bars" aria-hidden="true">
-					{#each decadeBars as bar (bar.decade)}
-						<i
-							class={[bar.decade + 9 >= range[0] && bar.decade <= range[1] && 'in']}
-							style:height="{Math.max(4, bar.h * 100)}%"
-						></i>
+			<button
+				type="button"
+				class={['icon-btn icon-btn--line play', playing && 'on']}
+				aria-pressed={playing}
+				aria-label={playing ? 'Pause the years' : 'Play through the years'}
+				title={playing ? 'Pause' : 'Play through the years'}
+				disabled={extent[1] - extent[0] < 20}
+				onclick={togglePlay}
+			>
+				<span class={['glyph', !playing && 'show']}><Icon name="play" size={15} /></span>
+				<span class={['glyph', playing && 'show']}><Icon name="pause" size={15} /></span>
+			</button>
+			<div class="scrub-main">
+				<div class="scrub-head">
+					<span class="kicker">Years</span>
+					<span class="num scrub-range">{range[0]}<span class="dash">—</span>{range[1]}</span>
+					{#if filtered}
+						<button type="button" class="btn btn--sm btn--ghost scrub-reset" onclick={resetYears}>
+							All years
+						</button>
+					{:else}
+						<span class="scrub-note">{fmtInt(bundle.stats.eventCount)} events · drag to filter, or play</span>
+					{/if}
+				</div>
+				<div class="scrub-body">
+					<div class="scrub-bars" aria-hidden="true">
+						{#each decadeBars as bar (bar.decade)}
+							<i
+								class={[bar.decade + 9 >= range[0] && bar.decade <= range[1] && 'in']}
+								style:height="{Math.max(4, bar.h * 100)}%"
+							></i>
+						{/each}
+					</div>
+					<div class="scrub-track" aria-hidden="true">
+						<span style:left="{pct(range[0])}%" style:right="{100 - pct(range[1])}%"></span>
+					</div>
+					<input
+						class="scrub-input"
+						type="range"
+						aria-label="Earliest year"
+						min={extent[0]}
+						max={extent[1]}
+						step={playing ? 1 : SLIDER_STEP}
+						value={range[0]}
+						oninput={(e) => onLow(Number(e.currentTarget.value))}
+					/>
+					<input
+						class="scrub-input"
+						type="range"
+						aria-label="Latest year"
+						min={extent[0]}
+						max={extent[1]}
+						step={playing ? 1 : SLIDER_STEP}
+						value={range[1]}
+						oninput={(e) => onHigh(Number(e.currentTarget.value))}
+					/>
+				</div>
+				<div class="scrub-axis num" aria-hidden="true">
+					<span>{extent[0]}</span>
+					{#each [1600, 1700, 1800, 1900, 2000].filter((y) => pct(y) > 12 && pct(y) < 88) as year (year)}
+						<span class="scrub-tick" style:left="{pct(year)}%">{year}</span>
 					{/each}
+					<span>{extent[1]}</span>
 				</div>
-				<div class="scrub-track" aria-hidden="true">
-					<span style:left="{pct(range[0])}%" style:right="{100 - pct(range[1])}%"></span>
-				</div>
-				<input
-					class="scrub-input"
-					type="range"
-					aria-label="Earliest year"
-					min={extent[0]}
-					max={extent[1]}
-					step="5"
-					value={range[0]}
-					oninput={(e) => onLow(Number(e.currentTarget.value))}
-				/>
-				<input
-					class="scrub-input"
-					type="range"
-					aria-label="Latest year"
-					min={extent[0]}
-					max={extent[1]}
-					step="5"
-					value={range[1]}
-					oninput={(e) => onHigh(Number(e.currentTarget.value))}
-				/>
-			</div>
-			<div class="scrub-axis num" aria-hidden="true">
-				<span>{extent[0]}</span>
-				{#each [1600, 1700, 1800, 1900, 2000].filter((y) => pct(y) > 12 && pct(y) < 88) as year (year)}
-					<span class="scrub-tick" style:left="{pct(year)}%">{year}</span>
-				{/each}
-				<span>{extent[1]}</span>
 			</div>
 		</div>
 	{/if}
@@ -953,9 +1070,44 @@
 		left: 50%;
 		bottom: 14px;
 		z-index: 5;
+		display: flex;
+		align-items: center;
+		gap: 12px;
 		width: min(700px, calc(100% - 28px));
-		padding: 10px 16px 8px;
+		padding: 10px 16px 8px 12px;
 		translate: -50% 0;
+	}
+	.scrub-main {
+		flex: 1;
+		min-width: 0;
+	}
+	.play {
+		display: inline-grid;
+		border-radius: 50%;
+		background: var(--surface);
+		color: var(--ink);
+	}
+	.play.on {
+		border-color: var(--ink);
+		background: var(--ink);
+		color: var(--paper);
+	}
+	/* Both glyphs stay mounted and cross-fade in place. */
+	.glyph {
+		grid-area: 1 / 1;
+		display: grid;
+		place-items: center;
+		opacity: 0;
+		scale: 0.25;
+		filter: blur(4px);
+		transition-property: opacity, scale, filter;
+		transition-duration: 300ms;
+		transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+	}
+	.glyph.show {
+		opacity: 1;
+		scale: 1;
+		filter: blur(0);
 	}
 	.scrub-head {
 		display: flex;
@@ -1177,6 +1329,10 @@
 		.float-btn:not(.on):hover {
 			background: color-mix(in oklch, var(--surface) 94%, var(--ink));
 		}
+		.play.on:not(:disabled):hover {
+			background: color-mix(in oklch, var(--ink) 86%, var(--paper));
+			color: var(--paper);
+		}
 	}
 
 	@media (min-width: 900px) {
@@ -1209,8 +1365,9 @@
 		}
 		.scrubber {
 			bottom: 8px;
+			gap: 8px;
 			width: calc(100% - 16px);
-			padding: 8px 12px 6px;
+			padding: 8px 12px 6px 8px;
 		}
 		.scrub-note {
 			display: none;

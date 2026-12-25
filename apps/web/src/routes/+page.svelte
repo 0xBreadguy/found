@@ -7,7 +7,6 @@
 	import Lightbox from '$lib/components/Lightbox.svelte';
 	import OverviewView from '$lib/components/views/OverviewView.svelte';
 	import TreeView from '$lib/components/views/TreeView.svelte';
-	import MapView from '$lib/components/views/MapView.svelte';
 	import TimelineView from '$lib/components/views/TimelineView.svelte';
 	import StoriesView from '$lib/components/views/StoriesView.svelte';
 	import MysteriesView from '$lib/components/views/MysteriesView.svelte';
@@ -23,6 +22,21 @@
 	import { fadeIn, fadeOut, popIn, popOut, sheetIn, sheetOut } from '$lib/ui/motion';
 
 	const profile = $derived(archiveStore.selectedPersonProfile);
+
+	// The Atlas is the only view that needs maplibre-gl + pmtiles (~1.1 MB), so
+	// its chunk is fetched the first time the tab is opened and memoised after.
+	// Bumping `atlasAttempt` retries a failed fetch.
+	type AtlasModule = typeof import('$lib/components/views/MapView.svelte');
+	let atlasAttempt = $state(0);
+	let atlasLoaded = -1;
+	let atlasModule: Promise<AtlasModule> | undefined;
+	function loadAtlas(attempt: number): Promise<AtlasModule> {
+		if (atlasLoaded !== attempt || !atlasModule) {
+			atlasLoaded = attempt;
+			atlasModule = import('$lib/components/views/MapView.svelte');
+		}
+		return atlasModule;
+	}
 	let warningsDismissed = $state(false);
 
 	$effect(() => {
@@ -102,7 +116,19 @@
 					{:else if archiveStore.activeView === 'tree'}
 						<TreeView />
 					{:else if archiveStore.activeView === 'map'}
-						<MapView />
+						{#await loadAtlas(atlasAttempt)}
+							<div class="boot boot--late">
+								<Icon name="spinner" size={18} spin />
+								<p class="kicker">Opening the atlas</p>
+							</div>
+						{:then { default: MapView }}
+							<MapView />
+						{:catch}
+							<div class="boot" role="alert">
+								<p class="kicker">The atlas could not be loaded</p>
+								<button type="button" class="btn" onclick={() => (atlasAttempt += 1)}>Try again</button>
+							</div>
+						{/await}
 					{:else if archiveStore.activeView === 'timeline'}
 						<TimelineView />
 					{:else if archiveStore.activeView === 'stories'}
@@ -166,6 +192,8 @@
 <style>
 	.app {
 		display: grid;
+		/* minmax(0, …): a long one-line notice must truncate, not widen the whole app. */
+		grid-template-columns: minmax(0, 1fr);
 		grid-template-rows: auto auto auto minmax(0, 1fr) auto;
 		grid-template-areas: 'header' 'error' 'notice' 'workspace' 'tabbar';
 		height: 100dvh;
@@ -225,6 +253,10 @@
 		gap: 14px;
 		height: 100%;
 		color: var(--ink-3);
+	}
+	/* A warm cache resolves in a frame or two: only a slow fetch shows the spinner. */
+	.boot--late {
+		animation: view-in 150ms ease-out 250ms both;
 	}
 
 	.search-sheet {

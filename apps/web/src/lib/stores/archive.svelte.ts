@@ -52,6 +52,7 @@ import {
 	type TreePerspective,
 	computeEvidenceView
 } from '$lib/engine';
+import { withAncestralLines } from '$lib/ui/lines';
 
 export type ArchiveSourceKind = 'family' | 'demo' | 'local-file';
 
@@ -127,7 +128,10 @@ async function fetchValidatedBundle(url: string): Promise<PublishedBundle | null
 
 export class ArchiveStore {
 	// --- Core archive state ---
-	bundle = $state<PublishedBundle | null>(null);
+	// Raw on purpose: a bundle is replaced whole, never edited in place, and the
+	// derived views walk it millions of times. Deep proxies made significance
+	// ranking on a 450-person archive take seconds instead of milliseconds.
+	bundle = $state.raw<PublishedBundle | null>(null);
 	sourceKind = $state<ArchiveSourceKind>('demo');
 	sourceLabel = $state<string>('');
 	loading = $state<boolean>(false);
@@ -409,6 +413,8 @@ export class ArchiveStore {
 		sourceLabel: string,
 		warnings: string[] = []
 	): void {
+		// Trees imported without curated branches get one per grandparent line.
+		bundle = withAncestralLines(bundle);
 		this.bundle = bundle;
 		this.sourceKind = sourceKind;
 		this.sourceLabel = sourceLabel;

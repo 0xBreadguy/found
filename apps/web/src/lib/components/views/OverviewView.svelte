@@ -1,6 +1,8 @@
 <script lang="ts">
 	import Icon from '../Icon.svelte';
 	import ConfidenceMeter from '../ConfidenceMeter.svelte';
+	import Lifelines from '../Lifelines.svelte';
+	import Portrait from '../Portrait.svelte';
 	import TierMark from '../TierMark.svelte';
 	import { archiveStore } from '$lib/stores/archive.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
@@ -17,6 +19,7 @@
 		type Tier
 	} from '$lib/ui/format';
 	import { confFor } from '$lib/ui/research';
+	import { getPrimaryPortrait } from '$lib/ui/portraits.svelte';
 	import type { EpistemicGrade } from '@found/core/schema';
 
 	const TIERS: Tier[] = [1, 2, 3, 4];
@@ -163,6 +166,9 @@
 			</aside>
 		</section>
 
+		<!-- The archive at a glance: every dated life on one time axis -->
+		<Lifelines />
+
 		<!-- Telemetry -->
 		<section class="telemetry stage-in" style:--stage="4" aria-label="Archive telemetry">
 			{#each telemetry as cell (cell.label)}
@@ -204,6 +210,7 @@
 						</p>
 						<ol class="marquee">
 							{#each tier1 as node, i (node.person.id)}
+								{const portrait = $derived(getPrimaryPortrait(node.person.id, bundle))}
 								<li>
 									<button
 										type="button"
@@ -211,9 +218,12 @@
 										onclick={() => ui.openPerson(node.person.id, { expand: true })}
 									>
 										<span class="num marquee-n">{String(i + 1).padStart(2, '0')}</span>
-										<span class="marquee-body">
-											<span class="marquee-name serif">{cleanName(node.person.displayName)}</span>
-											<span class="marquee-reason">{node.reason}</span>
+										<span class="marquee-id">
+											{#if portrait}<Portrait item={portrait} size={60} />{/if}
+											<span class="marquee-body">
+												<span class="marquee-name serif">{cleanName(node.person.displayName)}</span>
+												<span class="marquee-reason">{node.reason}</span>
+											</span>
 										</span>
 										<span class="marquee-meta">
 											<span class="num marquee-life">
@@ -239,13 +249,17 @@
 						</p>
 						<ul class="pivotal">
 							{#each tier2.slice(0, 9) as node (node.person.id)}
+								{const portrait = $derived(getPrimaryPortrait(node.person.id, bundle))}
 								<li>
 									<button
 										type="button"
 										class="pivotal-cell"
 										onclick={() => ui.openPerson(node.person.id, { expand: true })}
 									>
-										<span class="pivotal-name serif">{cleanName(node.person.displayName)}</span>
+										<span class="pivotal-head">
+											{#if portrait}<Portrait item={portrait} size={36} />{/if}
+											<span class="pivotal-name serif">{cleanName(node.person.displayName)}</span>
+										</span>
 										<span class="pivotal-reason">{node.reason}</span>
 										<span class="pivotal-foot">
 											<span class="num">{genLabel(node.person.generation)} · {lifespan(node.person)}</span>
@@ -408,7 +422,7 @@
 		grid-template-columns: minmax(0, 7fr) minmax(0, 4.4fr);
 		gap: 72px;
 		align-items: end;
-		padding: 64px 0 44px;
+		padding: 52px 0 36px;
 	}
 	.hero h1 {
 		margin-top: 18px;
@@ -645,6 +659,12 @@
 		align-self: start;
 		padding-top: 11px;
 	}
+	.marquee-id {
+		display: flex;
+		align-items: center;
+		gap: 18px;
+		min-width: 0;
+	}
 	.marquee-body {
 		display: flex;
 		flex-direction: column;
@@ -717,7 +737,14 @@
 	.pivotal li:nth-child(3n + 1) .pivotal-cell {
 		padding-left: 0;
 	}
+	.pivotal-head {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		min-width: 0;
+	}
 	.pivotal-name {
+		min-width: 0;
 		font-size: 19px;
 		line-height: 1.15;
 		letter-spacing: -0.012em;
@@ -1017,8 +1044,12 @@
 	@media (max-width: 899px) {
 		.hero {
 			grid-template-columns: minmax(0, 1fr);
-			gap: 36px;
+			gap: 32px;
 			padding: 32px 0 28px;
+		}
+		.marquee-id {
+			gap: 12px;
+			--portrait-w: 48px;
 		}
 		.hero h1 {
 			margin-top: 14px;
