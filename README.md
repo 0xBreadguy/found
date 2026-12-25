@@ -1,67 +1,151 @@
+<p>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.svg">
-  <img alt="Found: privacy-by-construction family archive engine" src="assets/hero-light.svg" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.webp">
+  <img alt="Found. Every ancestor gets a line; the stronger the line, the better the proof. Dozens of lifelines climb from 1568 at lower left toward the present, with three ancestors marked in cyanotype blue." src="assets/hero-light.webp" width="100%">
 </picture>
-
-<!-- Launch demo video or still frames can be embedded directly below this hero. -->
+</p>
 
 # Found
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-1D549F?style=flat-square)
-![Runtime: Bun + Svelte 5](https://img.shields.io/badge/stack-Bun%20%2B%20Svelte%205-262B35?style=flat-square)
-![Verification: MoonBit + Spock](https://img.shields.io/badge/verified-MoonBit%20%2B%20Spock-262B35?style=flat-square)
-![Deploy: Cloudflare Pages](https://img.shields.io/badge/deploy-Cloudflare%20Pages-262B35?style=flat-square)
+![Built with Bun and Svelte 5](https://img.shields.io/badge/built_with-Bun_%2B_Svelte_5-262B35?style=flat-square)
+![Privacy rules checked by MoonBit and Spock](https://img.shields.io/badge/privacy_checked_by-MoonBit_%2B_Spock-262B35?style=flat-square)
+![Runs on Cloudflare Pages](https://img.shields.io/badge/runs_on-Cloudflare_Pages-262B35?style=flat-square)
 
-**A portable, privacy-by-construction family archive engine and research viewer.**
+**Publish your family's history without publishing your family.**
 
-Drop a GEDCOM file in your browser with zero uploads, or self-host a passcode-gated family archive on Cloudflare Pages where living relatives stay protected by construction. Every privacy and chronology rule is cross-checked against an independent MoonBit oracle, a Spock lifecycle model checker, and a post-build canary scanner.
+Found opens the GEDCOM file your genealogy app exports and turns it into a calm, searchable archive: a timeline of every life, a tree, a globe, the stories and the open questions. It runs in your browser with no upload, or on your own Cloudflare Pages site behind a family passcode.
 
-[How it works](#how-it-works) · [Try in your browser](#1-zero-install-browser-mode) · [Self-host on Cloudflare Pages](#2-self-host-on-cloudflare-pages) · [CLI workflow](#3-cli-workflow) · [Research playbook](docs/research-playbook.md)
+[The problem](#the-same-file-twice) · [What you get](#read-the-whole-family-at-once) · [How privacy works](#what-gets-out-and-what-doesnt) · [Quickstart](#quickstart) · [Research playbook](docs/research-playbook.md)
 
----
+## The same file, twice
 
-## Why Found exists
+We built Found while tracing a real family tree across centuries and oceans. The research was the good part. Sharing it was the problem: hand everything to a company's cloud tree, or send relatives a GEDCOM file, the plain-text format genealogy apps trade in, which nobody at the dinner table can read.
 
-Genealogy tools tend to split into two bad choices: proprietary cloud trees that lock up your family's data, or raw GEDCOM dumps that nobody in your family can read. Worse, publishing family history carries real risk. One unredacted living relative, one unstripped photo with GPS EXIF metadata, or one careless edit to a reviewed note can leak private information onto the public web.
+Both choices also carry a risk that's easy to miss. A family file is full of living people. It has their birthdays, their phone numbers, the note you left yourself about a cousin, and photos that still remember the GPS coordinates of someone's house.
 
-Found separates **private research** from **published output** at the schema level, then makes the published archive a calm, fast reading instrument your family can actually use.
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/gedcom-to-found-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="assets/gedcom-to-found-light.webp">
+  <img alt="Left: a raw GEDCOM file containing a living person's name, birthday, email, phone, address and a private note. Right: the same file opened in Found, where that person appears only as Living Relative with details withheld, beside named ancestors who have died." src="assets/gedcom-to-found-light.webp" width="100%">
+</picture>
+</p>
 
-### Eight connected research views
+That's a real import of a small made-up file. Every person, story and record pictured on this page is fictional, mostly from the Harrow–Lindholm demo archive that ships with Found.
 
-Every archive opens into an editorial monograph built on two visual channels: **archival ink density** shows how well-proven a claim is, and **cyanotype blue** marks historical significance and active selection.
+## Read the whole family at once
 
-- **Index (Lifespan Horizon):** Every dated ancestor drawn as a horizontal hairline on a shared chronological axis, paired with evidence strength, significance tiers, top migration corridors, and urgent open mysteries.
-- **Tree:** Pedigree, hourglass, descendant, fan chart, and kinship path views with automatic pedigree-collapse handling (shared ancestors appear cleanly without infinite loops) and English relationship labels.
-- **Atlas:** A 100% offline MapLibre v5 globe and Mercator map rendered from bundled land geometry and procedural graticules. Plots calibrated uncertainty halos and directional great-circle migration arcs with zero third-party tile requests (plus optional local `.pmtiles` overlay).
-- **Timeline, Stories, Mysteries, Evidence & Ledger:** Century-grouped life events, curated narratives, brick-wall research tickets, a metadata-stripped document lightbox, and a filterable, sortable research ledger.
+The front page of an archive is the **Lifespan Horizon**: one line per ancestor, birth to death, on a shared axis with the oldest at the foot. You can see where the record thins out and which generations lived through the same decade before you click anything.
 
----
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/lifespan-horizon-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="assets/lifespan-horizon-light.webp">
+  <img alt="The Lifespan Horizon index for the fictional Harrow–Lindholm archive: 69 people across 16 generations drawn as horizontal lifelines from 1568 to the present." src="assets/lifespan-horizon-light.webp" width="100%">
+</picture>
+</p>
 
-## How it works
+Two signals carry through every view, and they never swap jobs:
 
-### Privacy by construction
+- **Ink is evidence.** A strong line rests on named records. A faint one is still a lead.
+- **Cyanotype blue is significance.** It marks the people and moments that changed the family's direction, plus whatever you've selected.
 
-1. **Strict two-schema boundary:** Local work lives in a `PrivateArchive`. Publishing passes through `projectToPublicBundle()` using an approved-fields-only whitelist to produce a branded `PublishedBundle`. Private notes, SSNs, raw research dumps, and unreviewed text never have a path into the output type.
-2. **110-year living-person presumption:** Anyone marked `living`, anyone without documented death proof born within the last 110 years (including conservative bounds inferred from biological children's birth years), and any GEDCOM record marked `RESN privacy` or `RESN confidential` is redacted by default.
-3. **Content-hashed review gates:** Deceased narratives and captions must carry a `ReviewedText` hash (`found review-deceased`). Editing a single character invalidates the hash and fails closed on export.
-4. **Metadata stripping & strict CSP:** `found import-genealogy --copy-evidence` strips EXIF, XMP, IPTC, and trailing bytes from JPEGs and PNGs (preserving only orientation when needed) and copies media for provably deceased people only. Production builds run `found seal-csp`, sealing exact SHA-256 inline script hashes into `_headers` under `default-src 'self'` and `connect-src 'self'`.
+So a famous ancestor with thin proof looks exactly like that: blue, with one bar out of five.
 
-### Independent formal verification
+## Follow the line back
 
-Found does not rely on unit tests alone for privacy and chronology:
+The tree puts a confidence meter on every card and counts how complete each generation is along the top. Living relatives keep their place in the structure, so the branches still make sense, but their details are gone.
 
-- **MoonBit N-version oracle (`packages/oracle-moonbit`):** A clean-room second implementation of the living-status and chronology rules that shares zero code with TypeScript. `bun run verify:oracle` runs thousands of differential cases through both implementations and fails on any single disagreement.
-- **Spock lifecycle model checker (`packages/verify/specs/publish-lifecycle.spk`):** Exhaustively explores every reachable state of the `proposed -> cited -> reviewed -> publishable -> published` state machine (including edits and newly discovered living mentions after publication) and runs five negative mutation tests to prove every invariant holds for real reasons.
-- **Canary & dist scanner (`packages/verify/src/canary-scan.ts`):** Plants private sentinels (names, notes, SSNs, emails, phones, street addresses) in every field of an archive, verifies none survive projection, and scans the entire built `apps/web/build/` directory for leaks, source maps, missing CSP, or accidental `family-passcode` bundles.
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/tree-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="assets/tree-light.webp">
+  <img alt="Pedigree view of the fictional archive. Each card shows a name, dates, place and a five-bar confidence meter. Living relatives appear as grey placeholders with details withheld." src="assets/tree-light.webp" width="100%">
+</picture>
+</p>
 
----
+There are five ways to look at it: pedigree, hourglass, descendants, fan chart and relationship path. When cousins married and the same ancestor fills two slots (genealogists call it pedigree collapse), Found draws both and marks the repeat.
+
+The path view answers the question relatives ask first: how am I related to this person? Then it points to the **weakest link**, the single step your whole claim depends on.
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/tree-path-and-fan-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="assets/tree-path-and-fan-light.webp">
+  <img alt="Left: a relationship path naming Rowland Harrow as a 12th great-grandfather, with a panel showing the weakest link in the chain. Right: a fan chart of eight generations shaded by confidence." src="assets/tree-path-and-fan-light.webp" width="100%">
+</picture>
+</p>
+
+## See where they came from
+
+The atlas is a 3D globe with an arc for every migration, faint at the origin and blue where the family landed. Drag the years to watch the crossings happen. When a record only says "Ulster", the place gets a dashed halo sized to that uncertainty instead of a pin that pretends to know the village.
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/atlas-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="assets/atlas-light.webp">
+  <img alt="The atlas globe with migration arcs crossing the Atlantic from Britain, Ireland, Germany, the Netherlands and Italy to the American Midwest and East Coast, above a scrubber covering 1568 to 2023." src="assets/atlas-light.webp" width="100%">
+</picture>
+</p>
+
+It works offline. Coastlines and borders ship with the app, so no map company sees which towns you're looking at. If you want street-level detail, load your own `.pmtiles` file.
+
+## Keep the stories and the doubts
+
+Dates don't get read aloud at a reunion. Stories do, so they get a proper reading page. Brick walls get one too: each open question names the specific record that would settle it, next to a button for the cousin who has that record in a drawer.
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/stories-and-mysteries-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="assets/stories-and-mysteries-light.webp">
+  <img alt="Left: a story page titled A voice for the weavers. Right: open research questions, each with a note on what would unlock it and a button reading I have a record." src="assets/stories-and-mysteries-light.webp" width="100%">
+</picture>
+</p>
+
+A century-by-century timeline, a source list with a document viewer and a sortable research ledger cover the rest.
+
+## What gets out, and what doesn't
+
+Found keeps two kinds of file. Your **private archive** holds everything. A **published bundle** is the only thing the viewer ever draws, and every one comes from a single function that copies approved fields and leaves the rest behind.
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/privacy-pipeline-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/privacy-pipeline-light.svg">
+  <img alt="Diagram of nine items leaving a private archive. A private note, a restricted event, an edited biography, a caption with a phone number and a photo with GPS data each stop at one of four checks. A living daughter continues only as Living Relative. A grandfather, a reviewed biography and a stripped photo reach the published bundle." src="assets/privacy-pipeline-light.svg" width="100%">
+</picture>
+</p>
+
+1. **Field list.** Private notes and raw identifiers have no matching field in the published format, so there's nowhere for them to go.
+2. **Living people.** Unless a death is on record, anyone who could have been born in the last 110 years is treated as living. If a birth date is missing, Found works out a cautious one from their children. Records marked `RESN` (GEDCOM's own privacy flag) stay private.
+3. **Review hash.** Biographies and captions need a review stamp tied to their exact text. Change one character and the stamp no longer matches, so the text stays out until you review it again.
+4. **Leak scan.** Text with contact details or a living relative's name is dropped. The CLI strips EXIF, XMP and IPTC data from the JPEGs and PNGs it copies, and a photo that isn't marked as stripped can't be published.
+
+Privacy rules are easy to get subtly wrong, so three separate checks run against them. A clean-room [MoonBit](https://www.moonbitlang.com) version answers thousands of generated cases, and one disagreement fails the run. A model checker (Spock) walks every state a record can reach on its way to being published, then runs again with each guard rule removed to prove it would notice. A canary scan plants fake secrets in an archive, confirms none survive, and searches the finished site for leaks.
+
+The site itself ships with a strict content security policy (`connect-src 'self'`), which tells the browser to block requests to any other origin.
+
+## Open it alone, or open it to the family
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/local-and-intake-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="assets/local-and-intake-light.webp">
+  <img alt="Left: the Open a local tree sheet, stating that nothing is uploaded. Right: the Contribute a document sheet on a family site, stating that submissions go to a quarantined review queue." src="assets/local-and-intake-light.webp" width="100%">
+</picture>
+</p>
+
+**On your own device:** drop in a `.ged`, a `.gdz` (a GEDCOM file zipped with its photos) or a Found `.json`. It's parsed inside your browser tab, and living people are removed before anything is drawn. You can keep a copy in that browser's private storage or let it go when you close the tab.
+
+**With your family:** put the archive behind a shared passcode and let relatives send in scans, corrections and missing people. Submissions land in a quarantined store that's never served back to visitors. You pull them down with `found intake pull`, check them against the record and decide what goes in.
 
 ## Quickstart
 
-### 1. Zero-install browser mode
+### 1. Open a tree in your browser
 
-Run the viewer locally (or open any deployed static Found site) and drag a `.ged`, `.gdz` (GEDZIP with photos), or `.json` file directly onto the page:
+Any deployed Found site has an **Open local tree** button, so there's nothing to install. To run your own copy, you'll need [Bun](https://bun.sh) 1.3+:
 
 ```bash
 git clone https://github.com/0xBreadguy/found.git
@@ -70,15 +154,11 @@ bun install --frozen-lockfile
 bun run dev
 ```
 
-Your file is parsed inside a client-side Web Worker with zero network uploads. Living people are redacted before anything renders on screen, and you can optionally keep a copy in your browser's Origin Private File System (OPFS) so it stays on your device across reloads.
+It starts on the fictional demo archive. Drag your file onto the page to open it.
 
-### 2. Self-host on Cloudflare Pages
+### 2. Put it on Cloudflare Pages
 
-Found ships with Cloudflare Pages Functions under `apps/web/functions/` supporting two deployment modes:
-
-#### Public static mode (default)
-
-Deploy `apps/web/build` with no secrets configured. Visitors see your public `public-strict` bundle (or the bundled fictional Harrow-Lindholm demo archive) with no passcode gate and offline JSON receipt exports for suggestions.
+**Public site.** No secrets needed. This publishes the demo archive until you add a bundle of your own:
 
 ```bash
 bun run build
@@ -86,82 +166,78 @@ bun run packages/verify/src/canary-scan.ts --dist=apps/web/build
 cd apps/web && wrangler pages deploy
 ```
 
-#### Passcode-gated family mode with quarantined intake
+<details>
+<summary><b>Family site</b>, with a passcode and document intake</summary>
 
-When sharing a family archive that includes consenting living relatives or accepting photo uploads, disputes, and ancestor suggestions from relatives:
+<br>
 
-1. Export a `family-passcode` bundle to `apps/web/static/family/published-bundle.json` (gitignored so real family data never enters git).
-2. Set `ARCHIVE_MODE = "family-passcode"` in `apps/web/wrangler.toml` (or Cloudflare Pages environment variables). The middleware fails closed with HTTP `503` if `ARCHIVE_MODE` is non-public and `FAMILY_PASSCODE` is unset.
-3. Configure secrets in Cloudflare Pages (see [`.env.example`](.env.example)):
+1. Export a `family-passcode` bundle to `apps/web/static/family/published-bundle.json`. That folder is gitignored, so family data stays out of git. Living relatives are named only if you've marked them as consenting.
+2. Set `ARCHIVE_MODE = "family-passcode"` in `apps/web/wrangler.toml`. If the passcode is ever missing, the site returns a `503` instead of opening up.
+3. Add the secrets (each one is explained in [`.env.example`](.env.example)):
+
+   ```bash
+   wrangler pages secret put FAMILY_PASSCODE      # shared family passcode
+   wrangler pages secret put FAMILY_INVITE_TOKEN  # rotatable ?invite= link token
+   wrangler pages secret put SESSION_SECRET       # openssl rand -base64 32
+   wrangler pages secret put OWNER_PULL_TOKEN     # openssl rand -base64 32
+   ```
+
+4. For intake, bind an R2 bucket (`INTAKE_BUCKET`, recommended) or a KV namespace (`INTAKE_KV`) in `apps/web/wrangler.toml`.
+5. Build, scan and deploy:
+
+   ```bash
+   bun run build
+   bun run packages/verify/src/canary-scan.ts --dist=apps/web/build --allow-family-bundle
+   cd apps/web && wrangler pages deploy
+   ```
+
+6. From the repo root, collect what relatives send in:
+
+   ```bash
+   FOUND_OWNER_TOKEN="<your-owner-pull-token>" \
+     bun run packages/cli/src/cli.ts intake pull \
+     --endpoint=https://your-archive.pages.dev \
+     --out=.local-data/intake \
+     --ack
+   ```
+
+</details>
+
+### 3. Prepare an archive with the CLI
+
+Four steps take a GEDCOM export to a bundle you can publish. Keep everything under `.local-data/`, which is gitignored.
 
 ```bash
-wrangler pages secret put FAMILY_PASSCODE      # Shared family passcode
-wrangler pages secret put FAMILY_INVITE_TOKEN  # Rotatable ?invite= link token
-wrangler pages secret put SESSION_SECRET       # openssl rand -base64 32
-wrangler pages secret put OWNER_PULL_TOKEN     # openssl rand -base64 32
-```
-
-4. Bind either an R2 bucket (`INTAKE_BUCKET`, recommended) or a KV namespace (`INTAKE_KV`, automatic fallback when R2 is not enabled) in `apps/web/wrangler.toml`. Nothing in intake storage is ever served back to visitors.
-5. Build, verify with `--allow-family-bundle`, and deploy:
-
-```bash
-bun run build
-bun run packages/verify/src/canary-scan.ts --dist=apps/web/build --allow-family-bundle
-cd apps/web && wrangler pages deploy
-```
-
-6. Pull relatives' quarantined submissions down to your local machine for offline review:
-
-```bash
-FOUND_OWNER_TOKEN="<your-owner-pull-token>" \
-  bun run packages/cli/src/cli.ts intake pull \
-  --endpoint=https://your-archive.pages.dev \
-  --out=.local-data/intake \
-  --ack
-```
-
-### 3. CLI workflow
-
-Run the zero-dependency CLI via `bun run packages/cli/src/cli.ts <command>` (all private inputs and exports belong under `.local-data/`, which is gitignored):
-
-```bash
-# 1. Import from GEDCOM 5.5.1 / 7.0 or a structured research snapshot
+# Import GEDCOM 5.5.1 or 7.0
 bun run packages/cli/src/cli.ts import-gedcom \
   --input=.local-data/tree.ged \
   --out=.local-data/private-archive.json \
   --title="My Family Archive"
 
-bun run packages/cli/src/cli.ts import-genealogy \
-  --source=.local-data/research \
-  --out=.local-data/private-archive.json \
-  --copy-evidence=.local-data/local-preview/evidence
-
-# 2. Audit for cycles, dangling references, and impossible chronology
+# Catch cycles, dangling links and impossible dates
 bun run packages/cli/src/cli.ts audit --input=.local-data/private-archive.json
 
-# 3. Scrub PII and stamp ReviewedText hashes on provably deceased records
+# Scrub personal data and stamp reviews on people known to have died
 bun run packages/cli/src/cli.ts review-deceased \
   --input=.local-data/private-archive.json \
   --out=.local-data/reviewed-archive.json \
   --reviewer="Your Name"
 
-# 4. Project and export a privacy-verified PublishedBundle
+# Export the published bundle
 bun run packages/cli/src/cli.ts export \
   --input=.local-data/reviewed-archive.json \
   --out=.local-data/local-preview/published-bundle.json \
   --mode=public-strict
-
-# 5. Generate the fictional demo bundle or seal CSP hashes on a build
-bun run packages/cli/src/cli.ts demo --out=data/demo/published-bundle.json
-bun run packages/cli/src/cli.ts seal-csp --build=apps/web/build
 ```
 
-Putting your exported bundle at `.local-data/local-preview/published-bundle.json` lets `bun run dev` preview your private family archive locally without ever writing real family data into `apps/web/static/` or `apps/web/build/`.
+`bun run dev` picks up a bundle at that last path, so you can preview your own family without it touching a tracked file. If your research lives in structured notes and scans instead of GEDCOM, `import-genealogy` takes a folder; the [playbook](docs/research-playbook.md#5-feeding-findings-into-found) shows how.
 
 <details>
-<summary>Let your coding agent set Found up for you</summary>
+<summary><b>Let your coding agent set Found up for you</b></summary>
 
-Paste this into Claude Code, Codex, or Antigravity inside a cloned repo:
+<br>
+
+Paste this into Claude Code, Codex or Antigravity inside a cloned repo:
 
 ```text
 Read AGENTS.md, then install dependencies with `bun install --frozen-lockfile`, run `bun run verify:all` and `bun run build`, and confirm `bun run packages/verify/src/canary-scan.ts --dist=apps/web/build` passes. If I have a GEDCOM file in `.local-data/`, import it, run `audit` and `review-deceased`, export a `public-strict` preview to `.local-data/local-preview/published-bundle.json`, and start `bun run dev`. Never commit anything under `.local-data/`.
@@ -169,36 +245,30 @@ Read AGENTS.md, then install dependencies with `bun install --frozen-lockfile`, 
 
 </details>
 
----
+## Doing the research
 
-## Genealogy research playbook
+A viewer can't fix a guess. The [Genealogy Research Playbook](docs/research-playbook.md) covers the part before Found: grading sources, comparing records that disagree, tracking brick walls as tickets and keeping living people private from the first note.
 
-Building a well-sourced family archive takes more than a viewer. If you are researching a real family tree across census schedules, parish registers, vital records, and brick-wall mysteries, read the [Genealogy Research Playbook](docs/research-playbook.md) for the archival methodology, 110-year privacy discipline, source-grade hierarchy, and structured ticket workflow that pair with Found.
+## Working on Found
 
----
+| Path | What's there |
+|---|---|
+| `packages/core` | Schemas, privacy projection, GEDCOM parser and date audit, with no runtime dependencies |
+| `packages/cli` | Import, audit, review, export and intake commands |
+| `packages/oracle-moonbit` | The independent MoonBit version of the living-person and date rules |
+| `packages/verify` | The oracle comparison, Spock lifecycle model and canary scanner |
+| `apps/web` | The Svelte 5 viewer, offline atlas and Cloudflare Functions |
 
-## Repository layout & verification
-
-```text
-packages/core            Zero-dependency schema, privacy projection, PII scanner, GEDCOM & audit kernels
-packages/cli             Zero-dependency CLI (import, audit, review-deceased, export, intake pull, seal-csp)
-packages/oracle-moonbit  Independent MoonBit N-version oracle for living-status & chronology rules
-packages/verify          Differential oracle runner, Spock lifecycle model checker, and canary/dist scanner
-apps/web                 Svelte 5 viewer, offline MapLibre v5 atlas, Web Worker parser, and Cloudflare Functions
-docs/                    Genealogy research playbook and design contract (apps/web/DESIGN_CONTRACT.md)
-```
-
-Requirements: [Bun](https://bun.sh) 1.3+ and [MoonBit](https://www.moonbitlang.com) (for `verify:moon` and `verify:oracle`).
+You'll need [Bun](https://bun.sh) 1.3+ and [MoonBit](https://www.moonbitlang.com). Run these before you commit:
 
 ```bash
-bun install --frozen-lockfile
-bun run verify:all                                            # typecheck, unit tests, MoonBit oracle, differential & Spock checks
-bun run build                                                 # production build + CSP hash sealing
-bun run packages/verify/src/canary-scan.ts --dist=apps/web/build  # post-build leak & CSP gate
+bun run verify:all
+bun run build
+bun run packages/verify/src/canary-scan.ts --dist=apps/web/build
 ```
 
-Contributors and coding agents should read [AGENTS.md](AGENTS.md) and [apps/web/DESIGN_CONTRACT.md](apps/web/DESIGN_CONTRACT.md) before modifying core schemas, privacy rules, or viewer components.
+[AGENTS.md](AGENTS.md) has the rules for people and coding agents alike, and [DESIGN_CONTRACT.md](apps/web/DESIGN_CONTRACT.md) covers the visual system.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Bundled fonts (`Newsreader`, `Geist`, `Geist Mono`) are licensed under the SIL Open Font License 1.1 (see `apps/web/src/lib/assets/fonts/OFL.txt`).
+[MIT](LICENSE). The bundled Newsreader, Geist and Geist Mono fonts are under the [SIL Open Font License 1.1](apps/web/src/lib/assets/fonts/OFL.txt).
