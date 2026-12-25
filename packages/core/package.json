@@ -11,5 +11,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build": "tsc --noEmit -p tsconfig.json",
     "test": "bun test"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
   }
 }
