@@ -2,6 +2,7 @@
   "name": "found",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "description": "Portable, privacy-by-construction family archive engine, verification suite, and elegant research viewer",
   "type": "module",
   "workspaces": [

@@ -9,9 +9,13 @@ _build/
 .turbo/
 *.tsbuildinfo
 
-# Local private family data & preview exports (NEVER commit real family data to public repo)
+# Local private family data, exports, intake & evidence (NEVER commit real family data)
 .local-data/
 apps/web/static/local-preview/
+apps/web/static/family/
+local-exports/
+intake/
+evidence/
 **/*.local.json
 .env
 .env.*

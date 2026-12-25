@@ -1,6 +1,19 @@
-# Found Web Engine & Store Design Contract
+# Found Web Engine & Visual Design Contract
 
-This document is the complete API contract for `apps/web/`. Everything under `src/lib/engine/` and `src/lib/stores/archive.svelte.ts` is headless, privacy-safe, 100% offline-capable (strict `CSP: connect-src 'self'`), and ready for visual design & UX implementations in `src/routes/**` and `src/lib/components/**`.
+This document covers the visual system, reactive store, and headless engine contract for `apps/web/`. Everything under `src/lib/engine/` and `src/lib/stores/archive.svelte.ts` is headless, privacy-safe, and 100% offline-capable under strict `CSP: connect-src 'self'`.
+
+---
+
+## 0. Visual System & Layout ("Elegant Research")
+
+Defined in `src/app.css` and mirrored in `src/lib/engine/map-engine.ts`:
+
+- **Two-channel visual encoding:**
+  - **Archival ink density** (`--ink`, `--conf-1`..`--conf-5`) encodes **epistemic confidence** (bar count, line weight, opacity).
+  - **Cyanotype blue** encodes **historical significance** and active selection: `#1D549F` (`oklch(0.453 0.135 257.4)`, lit `#2864B4`) on light drafting paper, lifted to `#6BA3F5` (`oklch(0.712 0.134 257.8)`) on dark obsidian. Tier I Marquee figures own full cyanotype blue; Tier II Turning Points use low-chroma `--accent-quiet`.
+  - **Errors only** borrow brick red (`--danger`), so a form error never reads as historical significance.
+- **Self-hosted typography (SIL OFL, `src/lib/assets/fonts/`):** `Newsreader Variable` serif for editorial display and biography prose, `Geist Variable` sans for UI controls, and `Geist Mono Variable` (`tabular-nums`) for dates, kickers, and archive telemetry. Zero third-party font requests.
+- **Breathable Lifespan Horizon (`OverviewView.svelte` + `Lifelines.svelte`):** Above the fold, every dated deceased ancestor is plotted as one horizontal hairline on a shared chronological axis with the earliest ancestor at the foot. The masthead sits in a measured open corner (`reserve`), keeping labels clear of the title, followed by open-rhythm bands for evidence strength, four-tier significance, migration corridors, and urgent mysteries.
 
 ---
 
@@ -10,9 +23,10 @@ Import the singleton `archiveStore` (or construct an isolated instance with `cre
 
 ### Boot Priority Order
 1. `?data=<same-origin-relative-path>` (strictly validated: must start with `/` or `./`; external URLs rejected)
-2. `/local-preview/published-bundle.json` (gitignored private local family preview → `sourceKind = 'family'`)
-3. `/demo/published-bundle.json` (bundled static fictional demo → `sourceKind = 'demo'`)
-4. In-memory `createDemoBundle()` fallback (`@found/core`) so the app never boots empty.
+2. `/family/published-bundle.json` (deployed family archive → `sourceKind = 'family'`)
+3. `/local-preview/published-bundle.json` (gitignored private local preview, served in dev/preview only → `sourceKind = 'family'`)
+4. `/demo/published-bundle.json` (bundled static fictional demo → `sourceKind = 'demo'`)
+5. In-memory `createDemoBundle()` fallback (`@found/core`) so the app never boots empty.
 
 ### Reactive State (`$state`)
 | Property | Type | Description |
@@ -76,7 +90,7 @@ Import the singleton `archiveStore` (or construct an isolated instance with `cre
 - `registerMapHandle(handle)` — **always call when mounting/unmounting MapLibre** so `window.__ATLAS_DEBUG__` exposes live map state.
 
 ### URL Sync
-Cleanly reads and syncs `?view=...&person=...&root=...&mode=...` plus `/p/<id>` shareable person links via `history.replaceState`.
+Reads and syncs `?view=...&person=...&root=...&mode=...` plus `/p/<id>` (routed through `src/routes/p/[id]/+page.svelte` and static SPA `index.html` fallback) and `#/p/<id>` shareable person links via `history.replaceState`.
 
 ---
 
@@ -96,7 +110,7 @@ Cleanly reads and syncs `?view=...&person=...&root=...&mode=...` plus `/p/<id>` 
 - `createAtlasMap(container, options): AtlasMapHandle`
   - **100% offline**: renders `/maps/world-land.geojson` + procedural graticules with ZERO third-party tile, glyph, or sprite requests (`CSP: connect-src 'self'` compliant).
   - MapLibre GL JS v5 Globe projection by default (`setProjection('globe' | 'mercator')`).
-  - Built-in `'paper'` (warm alabaster/ink) and `'obsidian'` (deep graphite-black) styles.
+  - Built-in `'paper'` (cool drafting paper, archival ink, `#1D549F` cyanotype blue) and `'obsidian'` (deep blue-black, `#6BA3F5` lifted cyanotype blue) styles.
   - Layers: calibrated geodesic uncertainty halos (`place.uncertaintyRadiusKm` + `precision`), great-circle directional `line-gradient` migration arcs, and native clustered place markers.
   - Methods: `setData(bundle, filters)`, `flyToPlace(place)`, `fitToCorridors()`, `resetView()`, `setTheme(theme)`, `setProjection(proj)`, `loadLocalPmtiles(file: File)`, `getRenderedDebugState()`, `destroy()`.
   - Ready-to-use wrapper component: `$lib/components/AtlasMapCanvas.svelte`.

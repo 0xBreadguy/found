@@ -398,7 +398,20 @@ export class ArchiveStore {
 			const nextParams = new URLSearchParams();
 			if (dataOverride) nextParams.set('data', dataOverride);
 			if (this.activeView !== 'overview') nextParams.set('view', this.activeView);
-			if (this.selectedPersonId) nextParams.set('person', this.selectedPersonId);
+
+			// Keep `/p/<id>` deep links coherent when switching people or closing the dossier.
+			const isPersonPath = /^\/p\/[^/]+$/.test(url.pathname);
+			let pathname = url.pathname;
+			if (isPersonPath) {
+				if (this.selectedPersonId) {
+					pathname = `/p/${encodeURIComponent(this.selectedPersonId)}`;
+				} else {
+					pathname = '/';
+				}
+			} else if (this.selectedPersonId) {
+				nextParams.set('person', this.selectedPersonId);
+			}
+
 			if (this.perspectiveRootId && this.bundle && this.perspectiveRootId !== this.bundle.probandId) {
 				nextParams.set('root', this.perspectiveRootId);
 			}
@@ -407,7 +420,7 @@ export class ArchiveStore {
 			}
 
 			const query = nextParams.toString();
-			const target = `${url.pathname}${query ? `?${query}` : ''}`;
+			const target = `${pathname}${query ? `?${query}` : ''}`;
 			window.history.replaceState(null, '', target);
 		} catch {
 			// Ignore history restrictions in sandboxed iframes

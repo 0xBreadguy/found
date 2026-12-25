@@ -176,6 +176,16 @@
 				Close my file and return to the bundled archive
 			</button>
 		{/if}
+
+		<p class="playbook-note">
+			Researching a tree from archival records? Read the
+			<a
+				class="link"
+				href="https://github.com/0xBreadguy/found/blob/master/docs/research-playbook.md"
+				target="_blank"
+				rel="noopener noreferrer"
+			>genealogy research playbook</a>.
+		</p>
 	</div>
 </ModalShell>
 
@@ -355,6 +365,10 @@
 	}
 	.back {
 		align-self: flex-start;
+	}
+	.playbook-note {
+		font-size: 12px;
+		color: var(--ink-3);
 	}
 
 	@media (max-width: 560px) {

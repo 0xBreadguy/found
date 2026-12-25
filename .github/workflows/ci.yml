@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-build:
+    name: Verify, Oracle & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Print toolchain versions
+        run: |
+          bun --version
+          moon version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck all packages and Pages Functions
+        run: bun run typecheck
+
+      - name: Run unit tests
+        run: bun run test
+
+      - name: Run MoonBit oracle unit tests
+        run: bun run verify:moon
+
+      - name: Run Spock lifecycle, MoonBit differential oracle & canary bundle gates
+        run: bun run verify:oracle
+
+      - name: Verify demo bundle parity
+        run: diff -u data/demo/published-bundle.json apps/web/static/demo/published-bundle.json
+
+      - name: Production build and CSP hash sealing
+        run: bun run build
+
+      - name: Scan built dist for leaks, source maps & CSP
+        run: bun run packages/verify/src/canary-scan.ts --dist=apps/web/build
