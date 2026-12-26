@@ -101,6 +101,10 @@ export interface Env {
   SESSION_SECRET?: string;
   /** Owner bearer token for `found intake pull`. Unset = pull endpoint fails closed. */
   OWNER_PULL_TOKEN?: string;
+  /** Optional HTTPS webhook URL pinged with metadata-only JSON after a submission is quarantined. */
+  INTAKE_WEBHOOK_URL?: string;
+  /** Optional HMAC-SHA256 secret used to sign webhook payloads in `X-Found-Signature: sha256=<hex>`. */
+  INTAKE_WEBHOOK_SECRET?: string;
   /**
    * Projection mode of the deployed bundle. Any value other than
    * "public-strict" (typos included) makes the site refuse to serve anything

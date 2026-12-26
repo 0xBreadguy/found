@@ -4,6 +4,7 @@
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -28,6 +29,14 @@ import {
   verifySessionToken,
 } from "../../../apps/web/functions/lib/auth";
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_REQUEST_BYTES, parseInboxKey, resolveIntakeBucket, sanitizeFilename, sniffAllowedMime } from "../../../apps/web/functions/lib/r2";
+import {
+  WEBHOOK_EVENT_HEADER,
+  WEBHOOK_EVENT_SUBMITTED,
+  WEBHOOK_SIGNATURE_HEADER,
+  notifyIntakeWebhook,
+  resolveWebhookUrl,
+  signWebhookPayload,
+} from "../../../apps/web/functions/lib/webhook";
 import type { Env, KVNamespaceLike, PagesContext, PagesHandler } from "../../../apps/web/functions/types";
 import { pullIntake, type IntakeIndex } from "../src/commands/intake-pull";
 import { MockR2Bucket } from "./mock-r2";
@@ -1045,5 +1054,157 @@ describe("compiled _worker.js entrypoint", () => {
     const pub = createWorkerHandler(false);
     const pubRes = await pub.fetch(get("/"), { ASSETS: assets });
     expect(pubRes.status).toBe(200);
+  });
+});
+
+describe("intake webhook notifications", () => {
+  test("validates webhook URLs and signs payloads with HMAC-SHA256", async () => {
+    expect(resolveWebhookUrl({})).toBeNull();
+    expect(resolveWebhookUrl({ INTAKE_WEBHOOK_URL: "   " })).toBeNull();
+    expect(resolveWebhookUrl({ INTAKE_WEBHOOK_URL: "http://example.com/hook" })).toBeNull();
+    expect(resolveWebhookUrl({ INTAKE_WEBHOOK_URL: "not-a-url" })).toBeNull();
+    expect(resolveWebhookUrl({ INTAKE_WEBHOOK_URL: "https://hooks.example/intake" })).toBe("https://hooks.example/intake");
+    expect(resolveWebhookUrl({ INTAKE_WEBHOOK_URL: "http://127.0.0.1:4321/hook" })).toBe("http://127.0.0.1:4321/hook");
+
+    const secret = "test-webhook-secret-9f1a";
+    const body = '{"event":"intake.submitted","id":"sub-1"}';
+    const expected = `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+    expect(await signWebhookPayload(secret, body)).toBe(expected);
+  });
+
+  test("delivers signed metadata-only webhooks via waitUntil for upload, dispute, and suggest", async () => {
+    const received: { headers: Record<string, string>; rawBody: string }[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const rawBody = await req.text();
+        received.push({
+          headers: {
+            event: req.headers.get(WEBHOOK_EVENT_HEADER) ?? "",
+            signature: req.headers.get(WEBHOOK_SIGNATURE_HEADER) ?? "",
+            contentType: req.headers.get("content-type") ?? "",
+          },
+          rawBody,
+        });
+        return new Response("ok", { status: 202 });
+      },
+    });
+
+    try {
+      const secret = "super-secret-hmac-key";
+      const bucket = new MockR2Bucket();
+      const env: Env = {
+        INTAKE_BUCKET: bucket,
+        INTAKE_WEBHOOK_URL: `http://127.0.0.1:${server.port}/webhook`,
+        INTAKE_WEBHOOK_SECRET: secret,
+      };
+
+      const runAndDrain = async (handler: PagesHandler, request: Request) => {
+        const pending: Promise<unknown>[] = [];
+        const ctx = context(request, env);
+        ctx.waitUntil = (promise) => {
+          pending.push(promise);
+        };
+        const response = await handler(ctx);
+        await Promise.all(pending);
+        return { response, pendingCount: pending.length };
+      };
+
+      const upload = await runAndDrain(
+        intakeUpload,
+        postForm(
+          "/api/intake/upload",
+          uploadForm(
+            { name: "certificate.pdf", type: "application/pdf", data: PDF },
+            { submitterName: "Private Relative Name", title: "Private Family Note", notes: "Sensitive story body" },
+          ),
+        ),
+      );
+      expect(upload.response.status).toBe(201);
+      expect(upload.pendingCount).toBe(1);
+      const uploadId = ((await upload.response.json()) as { id: string }).id;
+
+      const dispute = await runAndDrain(
+        intakeDispute,
+        postJson("/api/intake/dispute", {
+          targetPersonId: "p_a4",
+          reason: "Sensitive correction details",
+          submitterName: "Private Relative Name",
+        }),
+      );
+      expect(dispute.response.status).toBe(201);
+      expect(dispute.pendingCount).toBe(1);
+      const disputeId = ((await dispute.response.json()) as { id: string }).id;
+
+      const suggest = await runAndDrain(
+        intakeSuggest,
+        postJson("/api/intake/suggest", {
+          proposedName: "Hidden Cousin",
+          relationToPersonId: "p_a4",
+          relationKind: "sibling",
+          submitterName: "Private Relative Name",
+        }),
+      );
+      expect(suggest.response.status).toBe(201);
+      expect(suggest.pendingCount).toBe(1);
+      const suggestId = ((await suggest.response.json()) as { id: string }).id;
+
+      expect(received).toHaveLength(3);
+      for (const delivery of received) {
+        expect(delivery.headers.event).toBe(WEBHOOK_EVENT_SUBMITTED);
+        expect(delivery.headers.contentType).toContain("application/json");
+        const expectedSig = `sha256=${createHmac("sha256", secret).update(delivery.rawBody).digest("hex")}`;
+        expect(delivery.headers.signature).toBe(expectedSig);
+        // Privacy invariant: no submitter names, titles, notes, or proposed names leak into the webhook payload.
+        expect(delivery.rawBody).not.toContain("Private Relative Name");
+        expect(delivery.rawBody).not.toContain("Sensitive");
+        expect(delivery.rawBody).not.toContain("Hidden Cousin");
+      }
+
+      const payloads = received.map((d) => JSON.parse(d.rawBody) as Record<string, unknown>);
+      expect(payloads[0]).toMatchObject({ event: WEBHOOK_EVENT_SUBMITTED, id: uploadId, kind: "document", attachmentCount: 1 });
+      expect(payloads[1]).toMatchObject({ event: WEBHOOK_EVENT_SUBMITTED, id: disputeId, kind: "dispute", attachmentCount: 0 });
+      expect(payloads[2]).toMatchObject({ event: WEBHOOK_EVENT_SUBMITTED, id: suggestId, kind: "node_suggestion", attachmentCount: 0 });
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("never breaks submission on webhook failure and never fires when storage fails", async () => {
+    const ok = await notifyIntakeWebhook(
+      { INTAKE_WEBHOOK_URL: "https://hooks.example/fail", INTAKE_WEBHOOK_SECRET: "sec" },
+      {
+        id: "2026-12-26T12-00-00-000Z-11111111-1111-4111-8111-111111111111",
+        kind: "dispute",
+        status: "quarantined",
+        submittedAt: "2026-12-26T12:00:00.000Z",
+        submitterName: "Test",
+        targetPersonId: "p_a1",
+        reason: "Check",
+        attachments: [],
+      },
+      (async () => {
+        throw new Error("connection refused");
+      }) as unknown as typeof fetch,
+    );
+    expect(ok).toBe(false);
+
+    // Storage failure returns 502 and never invokes waitUntil.
+    const failingBucket = new MockR2Bucket();
+    failingBucket.put = async () => {
+      throw new Error("storage offline");
+    };
+    const pending: Promise<unknown>[] = [];
+    const ctx = context(
+      postJson("/api/intake/dispute", { targetPersonId: "p_a4", reason: "Fix date", submitterName: "Tester" }),
+      { INTAKE_BUCKET: failingBucket, INTAKE_WEBHOOK_URL: "https://hooks.example/never" },
+    );
+    ctx.waitUntil = (promise) => {
+      pending.push(promise);
+    };
+    const res = await intakeDispute(ctx);
+    expect(res.status).toBe(502);
+    expect(pending).toHaveLength(0);
   });
 });

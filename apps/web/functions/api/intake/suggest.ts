@@ -41,6 +41,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
 
   try {
     return await quarantineSubmission(
+      context,
       guard.bucket,
       compact({
         ...newSubmission(),

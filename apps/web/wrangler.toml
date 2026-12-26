@@ -21,6 +21,8 @@ compatibility_date = "2026-12-01"
 #   wrangler pages secret put FAMILY_INVITE_TOKEN  # separate rotatable ?invite= link token
 #   wrangler pages secret put SESSION_SECRET       # openssl rand -base64 32 (rotate to sign everyone out)
 #   wrangler pages secret put OWNER_PULL_TOKEN     # openssl rand -base64 32 (for `found intake pull`)
+#   wrangler pages secret put INTAKE_WEBHOOK_URL   # optional HTTPS webhook notified on new submissions
+#   wrangler pages secret put INTAKE_WEBHOOK_SECRET # optional HMAC-SHA256 secret (X-Found-Signature: sha256=<hex>)
 #
 # Declare the mode of the bundle you deploy. With "family-passcode" the site
 # refuses to serve anything (503) until FAMILY_PASSCODE is set, so a bundle that
