@@ -7,7 +7,7 @@
     },
     "apps/web": {
       "name": "@found/web",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependencies": {
         "@found/core": "workspace:*",
         "fflate": "^0.8.2",
@@ -31,7 +31,7 @@
     },
     "packages/cli": {
       "name": "@found/cli",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "bin": {
         "found": "./src/cli.ts",
       },
@@ -45,14 +45,14 @@
     },
     "packages/core": {
       "name": "@found/core",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "devDependencies": {
         "typescript": "^5.8.2",
       },
     },
     "packages/verify": {
       "name": "@found/verify",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependencies": {
         "@found/core": "workspace:*",
       },
