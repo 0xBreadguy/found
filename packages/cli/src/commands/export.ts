@@ -9,7 +9,7 @@ import {
   collectProtectedLivingNames,
   explainLivingStatuses,
   projectToPublicBundle,
-  scanTextForPii,
+  scanner,
   type PrivateArchive,
   type ProjectionMode,
   type PublishedBundle,
@@ -56,11 +56,12 @@ export function checkExportedBundle(
   referenceYear: number,
 ): ExportFinding[] {
   const findings: ExportFinding[] = [];
-  const names = hiddenNames(archive, bundle.projectionMode, referenceYear);
+  // Compile the name pattern once: it holds every hidden name, and this runs on every string.
+  const scan = scanner(hiddenNames(archive, bundle.projectionMode, referenceYear));
 
   const visit = (value: unknown, path: string) => {
     if (typeof value === "string") {
-      for (const finding of scanTextForPii(value, names).findings) {
+      for (const finding of scan(value).findings) {
         findings.push({ kind: finding.kind, path, excerpt: mask(finding.match) });
       }
     } else if (Array.isArray(value)) {
