@@ -111,7 +111,7 @@ Reads and syncs `?view=...&person=...&root=...&mode=...` plus `/p/<id>` (routed 
   - **100% offline**: renders `/maps/world-land.geojson` + procedural graticules with ZERO third-party tile, glyph, or sprite requests (`CSP: connect-src 'self'` compliant).
   - MapLibre GL JS v5 Globe projection by default (`setProjection('globe' | 'mercator')`).
   - Built-in `'paper'` (cool drafting paper, archival ink, `#1D549F` cyanotype blue) and `'obsidian'` (deep blue-black, `#6BA3F5` lifted cyanotype blue) styles.
-  - Layers: zoom-scaled proportional precision halos (`place.uncertaintyRadiusKm` + `precision`) with a calibrated dashed geodesic ring on the selected place, great-circle directional `line-gradient` migration arcs, and zoom-scaled proportional clustered/individual place markers.
+  - Layers: node-quality-first resting markers (`●` solid archival ink disc for `exact`/`city`, `⊙` ring-core marker for `county`/`region`/`country`, attenuated ink when a place's strongest record is tentative, flat ink clusters with place counts and no outer halo), quiet archival-ink resting corridors that shift to cyanotype blue when connected to the active place/person/route, an unclustered top layer for the selected place's blue collar, and a single true-radius geodesic estimated area (`place.uncertaintyRadiusKm`, solid for exact/city and dashed for coarser tiers) revealed only on selection once larger than the selection collar.
   - Methods: `setData(bundle, filters)`, `flyToPlace(place)`, `fitToCorridors()`, `resetView()`, `setTheme(theme)`, `setProjection(proj)`, `loadLocalPmtiles(file: File)`, `getRenderedDebugState()`, `destroy()`.
   - Ready-to-use wrapper component: `$lib/components/AtlasMapCanvas.svelte`.
 

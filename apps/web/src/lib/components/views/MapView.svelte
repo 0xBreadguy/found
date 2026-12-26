@@ -7,7 +7,12 @@
 	import TierMark from '../TierMark.svelte';
 	import PersonLine from '../PersonLine.svelte';
 	import type { AtlasMapHandle, RankedCorridor } from '$lib/engine';
-	import { bubbleZoomScale } from '$lib/engine';
+	import {
+		MIN_COARSE_NODE_RADIUS,
+		MIN_PRECISE_NODE_RADIUS,
+		SELECTION_COLLAR_GAP,
+		bubbleZoomScale
+	} from '$lib/engine';
 	import { archiveStore } from '$lib/stores/archive.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
 	import {
@@ -42,9 +47,30 @@
 	const placesById = $derived(new Map(bundle.places.map((p) => [p.id, p])));
 	const mappedPlaces = $derived(bundle.places.filter((p) => typeof p.lat === 'number').length);
 	const placePersonCounts = $derived.by(() => {
+		const yearRange = archiveStore.yearRange;
+		const branchFilter = archiveStore.branchFilter?.trim().toLowerCase() || null;
+		const epistemicFilter = archiveStore.epistemicFilter;
+		const matchingIds = new Set<string>();
+		for (const person of bundle.people) {
+			if (branchFilter && (person.branch ?? '').toLowerCase() !== branchFilter) continue;
+			if (epistemicFilter && person.epistemic !== epistemicFilter) continue;
+			if (yearRange) {
+				const [minY, maxY] = yearRange;
+				const bY = person.birth?.sortYear ?? person.birth?.earliestYear;
+				const dY = person.death?.sortYear ?? person.death?.latestYear;
+				if (bY !== undefined && dY !== undefined) {
+					if (dY < minY || bY > maxY) continue;
+				} else if (bY !== undefined) {
+					if (bY < minY - 90 || bY > maxY) continue;
+				} else if (dY !== undefined) {
+					if (dY < minY || dY > maxY + 90) continue;
+				}
+			}
+			matchingIds.add(person.id);
+		}
 		const counts = new Map<string, Set<string>>();
 		const add = (placeId: string | undefined, personId: string) => {
-			if (!placeId) return;
+			if (!placeId || !matchingIds.has(personId)) return;
 			let set = counts.get(placeId);
 			if (!set) {
 				set = new Set();
@@ -59,6 +85,9 @@
 		}
 		for (const event of bundle.events) {
 			if (!event.placeId) continue;
+			if (yearRange && event.date?.sortYear !== undefined) {
+				if (event.date.sortYear < yearRange[0] || event.date.sortYear > yearRange[1]) continue;
+			}
 			for (const personId of event.personIds) add(event.placeId, personId);
 		}
 		const totals = new Map<string, number>();
@@ -387,17 +416,28 @@
 				selectPlace(item.placeId);
 				ui.openPerson(item.people[0]!.id);
 			});
-			const marker = new maplibregl.Marker({ element: el, anchor: 'left', offset: [-7, 0] })
+			// Offset slightly to the node's upper-right shoulder so the underlying
+			// place glyph (● or ⊙) remains visible and clickable.
+			const marker = new maplibregl.Marker({ element: el, anchor: 'left', offset: [5, -8] })
 				.setLngLat([item.lng, item.lat])
 				.addTo(map);
 			pins.push({ marker, el, item });
 		}
 
-		// Reusable pool of cartographic city labels shown once the reader zooms in.
+		// Reusable pools for cluster place-count numerals and cartographic city labels.
+		const MAX_CLUSTER_LABELS = 36;
 		const MAX_CITY_LABELS = 28;
+		const clusterPool: HTMLSpanElement[] = [];
 		const cityPool: HTMLSpanElement[] = [];
 		if (host) {
 			host.replaceChildren();
+			for (let i = 0; i < MAX_CLUSTER_LABELS; i++) {
+				const span = document.createElement('span');
+				span.className = 'cluster-count num';
+				span.style.display = 'none';
+				host.append(span);
+				clusterPool.push(span);
+			}
 			for (let i = 0; i < MAX_CITY_LABELS; i++) {
 				const span = document.createElement('span');
 				span.className = 'city-label';
@@ -493,22 +533,17 @@
 				}
 			}
 
-			if (!host || cityPool.length === 0) return;
+			if (!host) return;
 
-			if (zoom < 3.2 || !map.getLayer('found-places-point')) {
-				for (const el of cityPool) el.style.display = 'none';
-				return;
-			}
-
-			// Reserve floating HUD surfaces so city labels never peek half-clipped
+			// Reserve floating HUD surfaces so labels and cluster badges never peek
 			// out from behind the research panel, detail card, controls, or scrubber.
 			const atlasRoot = host.parentElement;
-			const cityObstacles: Box[] = [...placed];
+			const hudObstacles: Box[] = [];
 			if (atlasRoot) {
 				for (const hud of atlasRoot.querySelectorAll('.panel, .detail, .controls, .scrubber')) {
 					const r = hud.getBoundingClientRect();
 					if (r.width === 0 || r.height === 0) continue;
-					cityObstacles.push({
+					hudObstacles.push({
 						left: r.left - containerRect.left,
 						right: r.right - containerRect.left,
 						top: r.top - containerRect.top,
@@ -517,7 +552,77 @@
 				}
 			}
 
-			const rendered = map.queryRenderedFeatures({ layers: ['found-places-point'] });
+			// Compute selected place screen coordinates so cluster numerals never draw
+			// over the unclustered selected place collar.
+			const selPlace = archiveStore.selectedPlace;
+			const selPt =
+				selPlace && typeof selPlace.lat === 'number' && typeof selPlace.lng === 'number'
+					? map.project([selPlace.lng, selPlace.lat])
+					: null;
+
+			// Render place-count numerals centered inside clustered badges (offline, no PBF glyphs).
+			// Use querySourceFeatures so low-zoom Globe clusters (z < 3) are always discovered,
+			// and check hemisphere visibility so back-of-globe clusters stay hidden.
+			let clustersUsed = 0;
+			if (clusterPool.length > 0 && map.getLayer('found-places-cluster') && map.getSource('found-places')) {
+				const center = map.getCenter();
+				const cLat = (center.lat * Math.PI) / 180;
+				const cLng = (center.lng * Math.PI) / 180;
+				const isGlobe = archiveStore.mapProjection === 'globe';
+				const rawClusters = [
+					...map.queryRenderedFeatures({ layers: ['found-places-cluster'] }),
+					...map.querySourceFeatures('found-places', { filter: ['has', 'point_count'] })
+				];
+				const seenClusters = new Set<number>();
+				for (const feat of rawClusters) {
+					if (clustersUsed >= clusterPool.length) break;
+					if (feat.geometry.type !== 'Point') continue;
+					const clusterId = feat.properties?.cluster_id;
+					const pointCount = feat.properties?.point_count;
+					if (typeof clusterId !== 'number' || typeof pointCount !== 'number') continue;
+					if (seenClusters.has(clusterId)) continue;
+					seenClusters.add(clusterId);
+					const [lng, lat] = feat.geometry.coordinates;
+					if (typeof lng !== 'number' || typeof lat !== 'number') continue;
+					if (isGlobe) {
+						const pLat = (lat * Math.PI) / 180;
+						const pLng = (lng * Math.PI) / 180;
+						const dot =
+							Math.sin(cLat) * Math.sin(pLat) +
+							Math.cos(cLat) * Math.cos(pLat) * Math.cos(pLng - cLng);
+						if (dot < 0.08) continue;
+					}
+					const pt = map.project([lng, lat]);
+					if (pt.x < 12 || pt.x > width - 12 || pt.y < 12 || pt.y > height - 12) continue;
+					if (selPt && Math.hypot(pt.x - selPt.x, pt.y - selPt.y) < 18) continue;
+					const box: Box = { left: pt.x - 8, right: pt.x + 8, top: pt.y - 8, bottom: pt.y + 8 };
+					if (clashes(hudObstacles, box, 2, 2)) continue;
+					const el = clusterPool[clustersUsed++]!;
+					el.textContent = String(pointCount);
+					el.style.display = 'block';
+					el.style.transform = `translate3d(${Math.round(pt.x)}px, ${Math.round(pt.y)}px, 0) translate(-50%, -50%)`;
+				}
+			}
+			for (let i = clustersUsed; i < clusterPool.length; i++) {
+				clusterPool[i]!.style.display = 'none';
+			}
+
+			if (cityPool.length === 0) return;
+
+			const labelQueryLayers = [
+				'found-selected-place-collar',
+				'found-places-point',
+				'found-places-coarse-ring'
+			].filter((id) => Boolean(map.getLayer(id)));
+
+			if (zoom < 3.2 || labelQueryLayers.length === 0) {
+				for (const el of cityPool) el.style.display = 'none';
+				return;
+			}
+
+			const cityObstacles: Box[] = [...placed, ...hudObstacles];
+
+			const rendered = map.queryRenderedFeatures({ layers: labelQueryLayers });
 			interface CityCandidate {
 				placeId: string;
 				label: string;
@@ -581,11 +686,13 @@
 				);
 				if (duplicateNearby) continue;
 
-				const isCoarse = item.precision === 'region' || item.precision === 'country';
+				const isCoarse = item.precision === 'county' || item.precision === 'region' || item.precision === 'country';
 				const charW = isCoarse ? 6.4 : 6.1;
 				const estW = Math.min(180, Math.max(28, item.label.length * charW + 8));
 				const estH = isCoarse ? 13 : 15;
-				const offsetY = Math.max(3, item.pointRadius * zoomScale) + 4;
+				const floorR = isCoarse ? MIN_COARSE_NODE_RADIUS : MIN_PRECISE_NODE_RADIUS;
+				const visualR = Math.max(floorR, item.pointRadius * zoomScale) + (item.isSelected ? SELECTION_COLLAR_GAP : 0);
+				const offsetY = visualR + 4;
 				const top = pt.y + offsetY;
 				const rect: Box = {
 					left: pt.x - estW / 2,
@@ -693,7 +800,8 @@
 				branch: archiveStore.branchFilter,
 				epistemic: archiveStore.epistemicFilter,
 				selectedPersonId: archiveStore.selectedPersonId,
-				selectedPlaceId: archiveStore.selectedPlaceId
+				selectedPlaceId: archiveStore.selectedPlaceId,
+				selectedCorridorId: activeCorridorId
 			}}
 			onPlaceSelect={(id) => selectPlace(id)}
 			onPlaceHover={(id) => handlePlaceHover(id)}
@@ -719,7 +827,7 @@
 		>
 			<span class="map-tooltip-name">{shortPlace(hoveredPlace.canonicalName, 2)}</span>
 			<span class="map-tooltip-meta num">
-				{hoveredCount} {hoveredCount === 1 ? 'person' : 'people'} · {hoveredPlace.precision}
+				{hoveredCount} {hoveredCount === 1 ? 'person' : 'people'} · {precisionLabel(hoveredPlace)}
 			</span>
 		</div>
 	{/if}
@@ -1014,8 +1122,10 @@
 	</div>
 
 	<div class="panel-foot">
-		<p class="key-row"><span class="key-arc"></span> Arc runs from origin (faint) to destination (blue)</p>
-		<p class="key-row"><span class="key-halo"></span> Halo = how precisely the place is known</p>
+		<p class="key-row"><span class="key-dot"></span> Pinpointed town or exact spot</p>
+		<p class="key-row"><span class="key-ring"></span> Approximate county, region, or country</p>
+		<p class="key-row"><span class="key-halo"></span> Selected place’s estimated ±km area</p>
+		<p class="key-row"><span class="key-arc"></span> Active routes highlight in blue</p>
 		<label class="pmtiles">
 			<Icon name="layers" size={13} />
 			<span class="truncate">{pmtilesStatus ?? 'Add a local .pmtiles basemap'}</span>
@@ -1189,18 +1299,44 @@
 	}
 	.key-arc {
 		flex: none;
-		width: 22px;
+		width: 18px;
 		height: 2px;
+		margin: 0 2px;
 		background: linear-gradient(90deg, var(--line-strong), var(--accent));
+	}
+	.key-dot {
+		flex: none;
+		width: 8px;
+		height: 8px;
+		margin: 0 7px;
+		border-radius: 50%;
+		background: var(--ink);
+	}
+	.key-ring {
+		position: relative;
+		flex: none;
+		width: 11px;
+		height: 11px;
+		margin: 0 5.5px;
+		border: 1.5px solid var(--ink);
+		border-radius: 50%;
+		background: var(--paper);
+	}
+	.key-ring::after {
+		content: '';
+		position: absolute;
+		inset: 2.5px;
+		border-radius: 50%;
+		background: var(--ink);
 	}
 	.key-halo {
 		flex: none;
-		width: 12px;
-		height: 12px;
-		margin: 0 5px;
-		border: 1px dashed var(--ink-3);
+		width: 13px;
+		height: 13px;
+		margin: 0 4.5px;
+		border: 1.25px dashed var(--accent);
 		border-radius: 50%;
-		background: var(--hover);
+		background: var(--accent-soft);
 	}
 	.pmtiles {
 		display: flex;
@@ -1316,11 +1452,12 @@
 	}
 	.halo-key {
 		display: inline-block;
-		width: 9px;
-		height: 9px;
+		width: 10px;
+		height: 10px;
 		margin-right: 7px;
-		border: 1px dashed var(--ink-2);
+		border: 1.25px dashed var(--accent);
 		border-radius: 50%;
+		background: var(--accent-soft);
 		vertical-align: -1px;
 	}
 	.halo-key[data-precision='exact'],
@@ -1602,6 +1739,17 @@
 		z-index: 2;
 		overflow: hidden;
 		pointer-events: none;
+	}
+	.city-labels :global(.cluster-count) {
+		position: absolute;
+		top: 0;
+		left: 0;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		line-height: 1;
+		color: var(--paper);
+		will-change: transform;
 	}
 	.city-labels :global(.city-label) {
 		position: absolute;
