@@ -127,6 +127,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       });
     }
     return await quarantineSubmission(
+      context,
       guard.bucket,
       compact({
         id,

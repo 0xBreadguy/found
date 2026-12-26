@@ -34,7 +34,8 @@ function buildContainsFamilyBundle(buildDir: string): boolean {
 }
 
 const webDir = resolve(import.meta.dir, "..");
-const buildDir = join(webDir, "build");
+const buildArg = process.argv.find((arg) => arg.startsWith("--build="))?.slice("--build=".length);
+const buildDir = buildArg ? resolve(buildArg) : join(webDir, "build");
 const outFile = join(buildDir, "_worker.js");
 
 if (!existsSync(buildDir)) {

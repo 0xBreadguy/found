@@ -38,7 +38,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   if (invalid) return invalid;
 
   try {
-    return await quarantineSubmission(guard.bucket, draft);
+    return await quarantineSubmission(context, guard.bucket, draft);
   } catch {
     return storageFailure();
   }

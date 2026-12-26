@@ -11,6 +11,7 @@ import type { PagesContext, R2BucketLike } from "../types";
 import { hasFamilyAccess } from "./auth";
 import { apiError, isCrossOrigin, json, methodNotAllowed } from "./http";
 import { buildSubmissionId, resolveIntakeBucket, submissionKey } from "./r2";
+import { notifyIntakeWebhook, resolveWebhookUrl } from "./webhook";
 
 export const MAX_JSON_BODY_BYTES = 64 * 1024;
 
@@ -199,8 +200,11 @@ type Draft<T> = T extends unknown ? Omit<T, "status" | "attachments"> : never;
 /**
  * Persists a submission as `inbox/<id>/submission.json`, always quarantined.
  * `status` is not a parameter: relatives cannot create anything else.
+ * Fires an optional signed metadata-only webhook via `context.waitUntil()` only
+ * after the storage write succeeds.
  */
 export async function quarantineSubmission(
+  context: Pick<PagesContext, "env" | "waitUntil">,
   bucket: R2BucketLike,
   draft: Draft<IntakeSubmission>,
   attachments: IntakeAttachmentMeta[] = [],
@@ -210,6 +214,9 @@ export async function quarantineSubmission(
     httpMetadata: { contentType: "application/json" },
     customMetadata: { kind: submission.kind, status: "quarantined" },
   });
+  if (resolveWebhookUrl(context.env) !== null) {
+    context.waitUntil(notifyIntakeWebhook(context.env, submission));
+  }
   return json({ ok: true, id: submission.id, status: "quarantined", submittedAt: submission.submittedAt }, 201);
 }
 
