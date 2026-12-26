@@ -4,7 +4,7 @@
 	import ConfidenceMeter from './ConfidenceMeter.svelte';
 	import TierMark from './TierMark.svelte';
 	import { archiveStore } from '$lib/stores/archive.svelte';
-	import { cleanName, genLabel, lifespan } from '$lib/ui/format';
+	import { genLabel, lifespan, personDisplayName } from '$lib/ui/format';
 	import { confFor, tierFor } from '$lib/ui/research';
 
 	interface Props {
@@ -104,11 +104,13 @@
 					<span class="picker-mark">{#if tier}<TierMark {tier} size={10} />{/if}</span>
 					<span class="picker-body">
 						<span class={['picker-name truncate', (tier === 1 || tier === 2) && 'serif']}>
-							{cleanName(person.displayName)}
+							{personDisplayName(person)}
 						</span>
 						<span class="num picker-sub">{genLabel(person.generation)} · {lifespan(person)}</span>
 					</span>
-					<ConfidenceMeter conf={confFor(person)} variant="bars" size="sm" />
+					{#if !person.isRedactedPlaceholder}
+						<ConfidenceMeter conf={confFor(person)} variant="bars" size="sm" />
+					{/if}
 				</button>
 			</li>
 		{:else}

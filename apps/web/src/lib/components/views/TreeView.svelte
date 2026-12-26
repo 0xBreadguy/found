@@ -25,6 +25,7 @@
 		fmtInt,
 		genLabel,
 		lifespan,
+		personDisplayName,
 		prefersReducedMotion,
 		shortName,
 		shortPlace,
@@ -171,9 +172,9 @@
 			return {
 				node,
 				id: node.occurrenceId,
-				name: cleanName(person.displayName),
+				name: personDisplayName(person),
 				sub: person.isRedactedPlaceholder
-					? 'Living · details withheld'
+					? 'Details withheld'
 					: place
 						? `${lifespan(person)} · ${place}`
 						: lifespan(person),
@@ -1061,7 +1062,7 @@
 					onclick={() => (picker = picker === 'root' ? null : 'root')}
 				>
 					<Icon name="target" size={14} />
-					<span class="truncate">{rootPerson ? cleanName(rootPerson.displayName) : 'Choose a person'}</span>
+					<span class="truncate">{rootPerson ? personDisplayName(rootPerson) : 'Choose a person'}</span>
 					<Icon name="chevron-down" size={13} />
 				</button>
 				{#if picker === 'root'}
@@ -1224,7 +1225,7 @@
 									{#if v.stepGrade}
 										<span class="step-grade">{GRADE_LABEL[v.stepGrade]}</span>
 									{:else if v.stepWithheld}
-										<span class="step-grade">Living, not graded</span>
+										<span class="step-grade">Withheld, not graded</span>
 									{/if}
 									{#if weak}<span class="tag tag--solid">Weakest link</span>{/if}
 								</div>
@@ -1248,7 +1249,9 @@
 										<span class={['rung-name truncate', v.tier === 1 && 'serif']}>{v.name}</span>
 										<span class="num rung-sub truncate">{v.sub}</span>
 									</span>
-									<ConfidenceMeter conf={v.conf} variant="label" size="sm" />
+									{#if !v.node.person.isRedactedPlaceholder}
+										<ConfidenceMeter conf={v.conf} variant="label" size="sm" />
+									{/if}
 								</button>
 							</div>
 						</li>
@@ -1267,7 +1270,9 @@
 						<path
 							role="button"
 							tabindex="-1"
-							aria-label="{v.name}, {v.gen}, {v.conf.tierLabel}"
+							aria-label={v.node.person.isRedactedPlaceholder
+								? `${v.name}, ${v.gen}, details withheld`
+								: `${v.name}, ${v.gen}, ${v.conf.tierLabel}`}
 							class={[
 								'slice',
 								v.node.side === 'root' && 'root',
@@ -1281,7 +1286,9 @@
 							d={slicePath(v.node)}
 							onclick={() => onNodeClick(v)}
 						>
-							<title>{v.name} · {v.gen} · {lifespan(v.node.person)} · {v.conf.tierLabel} ({v.conf.score})</title>
+							<title>{v.node.person.isRedactedPlaceholder
+								? `${v.name} · ${v.gen} · Details withheld`
+								: `${v.name} · ${v.gen} · ${lifespan(v.node.person)} · ${v.conf.tierLabel} (${v.conf.score})`}</title>
 						</path>
 						{#if v.tier === 2 && v.node.side !== 'root'}
 							<path class="marquee-arc" d={outerArc(v.node)} />
@@ -1302,7 +1309,7 @@
 					{/each}
 					{#if rootNode && (rootNode.fan?.outerRadius ?? 0) * 2 * cam.k >= 96}
 						<text class="fan-root" transform="scale({1 / Math.max(cam.k, 0.3)})" text-anchor="middle" dominant-baseline="central">
-							{shortName(rootNode.person.displayName, 16)}
+							{shortName(personDisplayName(rootNode.person), 16)}
 						</text>
 					{/if}
 					{#each cam.k >= 0.4 ? fanRings : [] as ring (ring.gen)}
@@ -1352,7 +1359,9 @@
 						style:height="{v.node.height}px"
 						role="button"
 						tabindex="0"
-						aria-label="{v.name}, {v.gen}, {v.sub}. {v.conf.tierLabel}, strength {v.conf.bars} of 5."
+						aria-label={v.node.person.isRedactedPlaceholder
+							? `${v.name}, ${v.gen}, details withheld.`
+							: `${v.name}, ${v.gen}, ${v.sub}. ${v.conf.tierLabel}, strength ${v.conf.bars} of 5.`}
 						aria-pressed={archiveStore.selectedPersonId === v.node.personId}
 						onclick={() => onNodeClick(v)}
 						onkeydown={(e) => onNodeKey(e, v)}
@@ -1366,16 +1375,25 @@
 						</span>
 						<span class="n-sub num">{v.sub}</span>
 						<span class="n-foot">
-							<span class="n-bars" aria-hidden="true">
-								{#each [1, 2, 3, 4, 5] as n (n)}<i class={[n <= v.conf.bars && 'on']}></i>{/each}
-							</span>
-							<span class="n-grade">{v.conf.tierLabel}</span>
-							{#if v.node.isRepeatOccurrence}
-								<span class="n-repeat" title="Appears earlier in this view (pedigree collapse)">
-									<Icon name="repeat" size={11} /> repeat
-								</span>
+							{#if v.node.person.isRedactedPlaceholder}
+								<span class="n-grade">Protected</span>
+								{#if v.node.isRepeatOccurrence}
+									<span class="n-repeat" title="Appears earlier in this view (pedigree collapse)">
+										<Icon name="repeat" size={11} /> repeat
+									</span>
+								{/if}
 							{:else}
-								<span class="n-src num">{v.conf.sourceCount} src</span>
+								<span class="n-bars" aria-hidden="true">
+									{#each [1, 2, 3, 4, 5] as n (n)}<i class={[n <= v.conf.bars && 'on']}></i>{/each}
+								</span>
+								<span class="n-grade">{v.conf.tierLabel}</span>
+								{#if v.node.isRepeatOccurrence}
+									<span class="n-repeat" title="Appears earlier in this view (pedigree collapse)">
+										<Icon name="repeat" size={11} /> repeat
+									</span>
+								{:else}
+									<span class="n-src num">{v.conf.sourceCount} src</span>
+								{/if}
 							{/if}
 						</span>
 						{#if v.tier === 1 || v.node.side === 'root'}
@@ -1450,13 +1468,13 @@
 					<span class="path-label serif">No recorded connection</span>
 				{/if}
 				<span class="path-ends">
-					<span class="truncate">{rootPerson ? cleanName(rootPerson.displayName) : ''}</span>
+					<span class="truncate">{rootPerson ? personDisplayName(rootPerson) : ''}</span>
 					<button type="button" class="icon-btn" title="Swap direction" aria-label="Swap the two people" onclick={swapPath}>
 						<Icon name="swap" size={14} />
 					</button>
 					<span class="pop-anchor">
 						<button type="button" class="btn btn--sm" aria-expanded={picker === 'target'} onclick={() => (picker = picker === 'target' ? null : 'target')}>
-							<span class="truncate">{pathTarget ? cleanName(pathTarget.displayName) : 'Choose a person'}</span>
+							<span class="truncate">{pathTarget ? personDisplayName(pathTarget) : 'Choose a person'}</span>
 							<Icon name="chevron-down" size={12} />
 						</button>
 						{#if picker === 'target'}
@@ -1484,7 +1502,7 @@
 				<p class="kicker">{descendantEmpty ? 'No descendants on record' : 'No connection found'}</p>
 				<p class="empty-text serif">
 					{#if descendantEmpty}
-						{rootPerson ? cleanName(rootPerson.displayName) : 'This person'} has no recorded descendants in this
+						{rootPerson ? personDisplayName(rootPerson) : 'This person'} has no recorded descendants in this
 						archive. View the tree as an early ancestor to see everyone who descends from them.
 					{:else}
 						These two people are not linked by any recorded parent, child or spouse relationship.
@@ -1636,7 +1654,7 @@
 			<button
 				type="button"
 				class="icon-btn rail-act"
-				title="Trace the path from {rootPerson ? cleanName(rootPerson.displayName) : 'the focal person'}"
+				title="Trace the path from {rootPerson ? personDisplayName(rootPerson) : 'the focal person'}"
 				aria-label="Trace the relationship path to {cleanName(person.displayName)}"
 				onclick={() => {
 					if (ui.isMobile) notablesOpen = false;

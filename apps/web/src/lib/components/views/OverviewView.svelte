@@ -137,9 +137,11 @@
 					<button type="button" class="btn btn--primary btn--lg" onclick={() => ui.go('tree')}>
 						Explore the tree
 					</button>
-					<button type="button" class="btn btn--lg" onclick={() => ui.openIntake('submit-document')}>
-						Contribute a document
-					</button>
+					{#if archiveStore.sourceKind !== 'local-file'}
+						<button type="button" class="btn btn--lg" onclick={() => ui.openIntake('submit-document')}>
+							Contribute a document
+						</button>
+					{/if}
 				</div>
 			</div>
 		</section>
@@ -160,35 +162,41 @@
 				<header class="head">
 					<h2>Evidence</h2>
 					<p class="head-note">
-						<span class="num">{Math.round(ov.verifiedRatio * 100)}%</span> verified or documented
+						{#if ov.byEpistemic.length === 0 && ov.livingRedactedCount > 0}
+							All {fmtInt(ov.livingRedactedCount)} records protected
+						{:else}
+							<span class="num">{Math.round(ov.verifiedRatio * 100)}%</span> verified or documented
+						{/if}
 					</p>
 				</header>
 
-				<div class="grade-bar">
-					{#each ov.byEpistemic as row (row.grade)}
-						<button
-							type="button"
-							data-grade={row.grade}
-							style:flex-grow={row.count}
-							title="{GRADE_LABEL[row.grade]} · {fmtInt(row.count)}"
-							aria-label="{GRADE_LABEL[row.grade]}: {fmtInt(row.count)} people. Show them in the ledger"
-							onclick={() => filterByGrade(row.grade)}
-						></button>
-					{/each}
-				</div>
-				<ul class="grades">
-					{#each ov.byEpistemic as row (row.grade)}
-						<li>
-							<button type="button" class="grade" title={GRADE_NOTE[row.grade]} onclick={() => filterByGrade(row.grade)}>
-								<span class="swatch" data-grade={row.grade}></span>
-								<span class="grade-name">{GRADE_LABEL[row.grade]}</span>
-								<span class="grade-note truncate">{GRADE_NOTE[row.grade]}</span>
-								<span class="num grade-n">{fmtInt(row.count)}</span>
-								<span class="num grade-pct">{Math.round((row.count / gradeTotal) * 100)}%</span>
-							</button>
-						</li>
-					{/each}
-				</ul>
+				{#if ov.byEpistemic.length > 0}
+					<div class="grade-bar">
+						{#each ov.byEpistemic as row (row.grade)}
+							<button
+								type="button"
+								data-grade={row.grade}
+								style:flex-grow={row.count}
+								title="{GRADE_LABEL[row.grade]} · {fmtInt(row.count)}"
+								aria-label="{GRADE_LABEL[row.grade]}: {fmtInt(row.count)} people. Show them in the ledger"
+								onclick={() => filterByGrade(row.grade)}
+							></button>
+						{/each}
+					</div>
+					<ul class="grades">
+						{#each ov.byEpistemic as row (row.grade)}
+							<li>
+								<button type="button" class="grade" title={GRADE_NOTE[row.grade]} onclick={() => filterByGrade(row.grade)}>
+									<span class="swatch" data-grade={row.grade}></span>
+									<span class="grade-name">{GRADE_LABEL[row.grade]}</span>
+									<span class="grade-note truncate">{GRADE_NOTE[row.grade]}</span>
+									<span class="num grade-n">{fmtInt(row.count)}</span>
+									<span class="num grade-pct">{Math.round((row.count / gradeTotal) * 100)}%</span>
+								</button>
+							</li>
+						{/each}
+					</ul>
+				{/if}
 
 				<ul class="figures">
 					{#each figures as figure (figure.label)}
@@ -348,7 +356,7 @@
 			</p>
 			{#if ov.livingRedactedCount > 0}
 				<p class="foot-note">
-					{fmtInt(ov.livingRedactedCount)} living {ov.livingRedactedCount === 1 ? 'relative is' : 'relatives are'} withheld.
+					Details are protected for {fmtInt(ov.livingRedactedCount)} {ov.livingRedactedCount === 1 ? 'relative' : 'relatives'}.
 				</p>
 			{/if}
 		</footer>

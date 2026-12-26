@@ -4,7 +4,7 @@
 	import TierMark from './TierMark.svelte';
 	import { archiveStore } from '$lib/stores/archive.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
-	import { cleanName, fmtInt, genLabel, lifespan, shortPlace } from '$lib/ui/format';
+	import { cleanName, fmtInt, genLabel, lifespan, personDisplayName, shortPlace } from '$lib/ui/format';
 	import { confFor, tierFor } from '$lib/ui/research';
 	import { popIn, popOut } from '$lib/ui/motion';
 
@@ -176,7 +176,9 @@
 					)} places and every story, mystery and source.
 				</p>
 			{:else if total === 0}
-				<p class="empty">Nothing in the archive matches “{query}”.</p>
+				<p class="empty">
+					Nothing in the archive matches “{query}”.{#if (archiveStore.bundle?.stats.livingRedactedCount ?? 0) > 0} Protected relatives can’t be searched by name.{/if}
+				</p>
 			{:else}
 				{#if people.length > 0}
 					<div class="group">
@@ -195,13 +197,15 @@
 								<span class="hit-mark">{#if tier}<TierMark {tier} size={10} />{/if}</span>
 								<span class="hit-body">
 									<span class={['hit-title truncate', (tier === 1 || tier === 2) && 'serif']}>
-										{cleanName(person.displayName)}
+										{personDisplayName(person)}
 									</span>
 									<span class="hit-sub num truncate">
 										{genLabel(person.generation)} · {lifespan(person)}
 									</span>
 								</span>
-								<ConfidenceMeter conf={confFor(person)} variant="bars" size="sm" />
+								{#if !person.isRedactedPlaceholder}
+									<ConfidenceMeter conf={confFor(person)} variant="bars" size="sm" />
+								{/if}
 							</button>
 						{/each}
 					</div>

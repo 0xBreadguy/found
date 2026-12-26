@@ -129,11 +129,11 @@
 				<input type="checkbox" bind:checked={keep} disabled={!archiveStore.opfsAvailable} />
 				<span class="box" aria-hidden="true"><Icon name="check" size={12} /></span>
 				<span class="keep-text">
-					<span class="keep-title">Keep a copy in this browser</span>
+					<span class="keep-title">Keep a protected copy in this browser</span>
 					<span class="keep-sub">
 						Stored in the Origin Private File System: readable only by this site, on this device.
-						Photographs inside a <span class="num">.gdz</span> are not saved. They stay with this tab
-						and are gone when it closes.
+						To reflect edits from your genealogy app later, reopen the updated file.
+						Photographs inside a <span class="num">.gdz</span> stay with this tab only.
 					</span>
 				</span>
 				<span class={['tag opfs-tag', archiveStore.opfsAvailable && 'tag--solid']}>
@@ -164,8 +164,9 @@
 					even by mistake.
 				</li>
 				<li>
-					<strong>Living people are redacted first.</strong> Anyone who may be alive is withheld
-					before anything is drawn on screen.
+					<strong>Anyone who may be living is redacted first.</strong> People marked living, marked
+					private, or without a death record who could still be 110 or younger are shown as
+					“Protected relative” before anything is drawn on screen.
 				</li>
 			</ul>
 		</section>

@@ -1,7 +1,7 @@
 /** found import-gedcom --input=<file.ged> --out=<private.json> [--title="..."] [--proband=<id>] */
 
 import { readFileSync } from "node:fs";
-import { detectGedcomEncoding, parseGedcomToArchive } from "@found/core";
+import { detectGedcomEncoding, explainLivingStatuses, parseGedcomToArchive } from "@found/core";
 import { CliError, EXIT_USAGE, parseFlags, writeJsonAtomic } from "../lib/cli-kit";
 
 function isZipArchive(bytes: Uint8Array): boolean {
@@ -70,11 +70,29 @@ export function runImportGedcom(argv: string[]): number {
 
   writeJsonAtomic(flags.out, archive);
 
+  const previewYear = new Date().getUTCFullYear();
+  const decisions = explainLivingStatuses(archive, previewYear);
+  let protectedCount = 0;
+  let presumedCount = 0;
+  for (const decision of decisions.values()) {
+    if (!decision.protected) continue;
+    protectedCount++;
+    if (decision.status === "presumed_living" && decision.reason !== "restricted") presumedCount++;
+  }
+
   console.log(
     `Imported GEDCOM ${flags.input}: people ${archive.people.length} · relationships ${archive.relationships.length}` +
       ` · events ${archive.events.length} · places ${archive.places.length} · sources ${archive.sources.length}` +
       (warnings.length > 0 ? ` · ${warnings.length} warning(s)` : ""),
   );
+  if (protectedCount > 0) {
+    const other = protectedCount - presumedCount;
+    const parts = [
+      presumedCount > 0 ? `${presumedCount} without death record / ≤110` : "",
+      other > 0 ? `${other} marked living or restricted` : "",
+    ].filter(Boolean);
+    console.log(`  privacy preview (${previewYear}): ${protectedCount} protected (${parts.join(", ")})`);
+  }
   console.log(`Wrote private archive ${flags.out} — private research data, do not commit.`);
   return 0;
 }

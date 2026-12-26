@@ -2,7 +2,7 @@
 	import type { PublicPerson } from '@found/core/schema';
 	import ConfidenceMeter from './ConfidenceMeter.svelte';
 	import TierMark from './TierMark.svelte';
-	import { cleanName, genLabel, lifespan } from '$lib/ui/format';
+	import { genLabel, lifespan, personDisplayName } from '$lib/ui/format';
 	import { confFor, tierFor } from '$lib/ui/research';
 	import { ui } from '$lib/ui/ui.svelte';
 
@@ -30,12 +30,14 @@
 		{#if tier}<TierMark {tier} size={10} />{/if}
 	</span>
 	<span class="body">
-		<span class="name truncate" title={person.displayName}>{cleanName(person.displayName)}</span>
+		<span class="name truncate" title={personDisplayName(person)}>{personDisplayName(person)}</span>
 		<span class="sub num truncate">
 			{genLabel(person.generation)} · {lifespan(person)}{#if note}&nbsp;· {note}{/if}
 		</span>
 	</span>
-	<ConfidenceMeter {conf} variant={showGrade ? 'label' : 'bars'} size="sm" />
+	{#if !person.isRedactedPlaceholder}
+		<ConfidenceMeter {conf} variant={showGrade ? 'label' : 'bars'} size="sm" />
+	{/if}
 </button>
 
 <style>

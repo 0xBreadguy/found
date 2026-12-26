@@ -9,6 +9,7 @@ import {
   createDemoArchive,
   createDemoBundle,
   createReviewedText,
+  explainLivingStatuses,
   exportArchiveToGedcom,
   lookupOfflinePlace,
   parseFuzzyDate as date,
@@ -848,4 +849,68 @@ test("adapter treats statusRecommendation=living as living across mixed waves", 
   });
   expect(a.people[0]?.livingStatus).toBe("living");
   expect(projectToPublicBundle(a, strict).people[0]?.isRedactedPlaceholder).toBeTrue();
+});
+
+test("extended date formats, CJK dates, calendar escapes and JULIAN month guard", () => {
+  expect(date("1910年")).toMatchObject({ qualifier: "exact", earliestYear: 1910, latestYear: 1910 });
+  expect(date("1910年5月3日")).toMatchObject({ qualifier: "exact", earliestYear: 1910, month: 5, day: 3 });
+  expect(date("May 12, 1905")).toMatchObject({ qualifier: "exact", earliestYear: 1905, month: 5, day: 12 });
+  expect(date("1905/03/12")).toMatchObject({ qualifier: "exact", earliestYear: 1905, month: 3, day: 12 });
+  expect(date("1890s")).toMatchObject({ qualifier: "between", earliestYear: 1890, latestYear: 1899 });
+  expect(date("@#DGREGORIAN@ 1905")).toMatchObject({ calendar: "gregorian", latestYear: 1905 });
+  expect(date("@#DJULIAN@ 1750")).toMatchObject({ calendar: "julian", latestYear: 1750 });
+  expect(date("INT 1905 (about 1905)")).toMatchObject({ qualifier: "exact", latestYear: 1905 });
+  expect(date("TO 1980")).toMatchObject({ qualifier: "before", latestYear: 1980 });
+  expect(date("TO 1980").earliestYear).toBeUndefined();
+  expect(date("FROM 1980")).toMatchObject({ qualifier: "after", earliestYear: 1980 });
+  expect(date("FROM 1980").latestYear).toBeUndefined();
+  // Non-month words like JULIAN must not match July; unsupported calendars stay unknown.
+  expect(date("JULIAN 1700").qualifier).toBe("unknown");
+  expect(date("@#DHEBREW@ 5665").qualifier).toBe("unknown");
+});
+
+test("GEDCOM keeps affirmative death/cremation with unreadable dates, date-level RESN, and round-trips DEAT Y", () => {
+  const ged = [
+    "0 HEAD",
+    "0 @I1@ INDI", "1 NAME Great /Grandpa/", "1 DEAT Y", "2 DATE Unknown",
+    "0 @I2@ INDI", "1 NAME Placed /Ancestor/", "1 DEAT", "2 PLAC Dublin", "2 DATE Unknown",
+    "0 @I3@ INDI", "1 NAME Cremated /Ancestor/", "1 CREM", "2 DATE 1979",
+    "0 @I4@ INDI", "1 NAME Restricted /Date/", "1 DEAT", "2 DATE 1980", "3 RESN PRIVACY",
+    "0 TRLR",
+  ].join("\n");
+  const { archive: a } = parseGedcomToArchive(ged);
+  const decisions = explainLivingStatuses(a, 2026);
+  expect(decisions.get("p_I1")?.status).toBe("deceased");
+  expect(decisions.get("p_I2")?.status).toBe("deceased");
+  expect(decisions.get("p_I3")?.status).toBe("deceased");
+  // Date-level RESN suppresses the date so the death event no longer proves death.
+  expect(decisions.get("p_I4")?.status).toBe("presumed_living");
+  // Round-trip preserves DEAT Y when the date has no parseable years.
+  const reparsed = parseGedcomToArchive(exportArchiveToGedcom(a)).archive;
+  expect(resolveLivingStatus(reparsed.people[0]!, reparsed, 2026)).toBe("deceased");
+});
+
+test("conflicting open-ended birth stays presumed living and placeholders stay indistinguishable", () => {
+  const conflict = archive(person("p1", { birth: date("1890") }));
+  conflict.events.push({
+    id: "e_conflict",
+    personIds: ["p1"],
+    kind: "birth",
+    date: date("AFT 1960"),
+    epistemic: "documented",
+  });
+  expect(explainLivingStatuses(conflict, 2026).get("p1")).toMatchObject({
+    status: "presumed_living",
+    protected: true,
+    reason: "birth_within_limit",
+  });
+
+  // Living, presumed living, unknown, and RESN-restricted deceased serialize byte-identically.
+  const variants = [
+    archive(person("p1", { displayName: "Secret One", livingStatus: "living" })),
+    archive(person("p1", { displayName: "Secret Two", livingStatus: "presumed_living" })),
+    archive(person("p1", { displayName: "Secret Three", livingStatus: "unknown", birth: date("1920") })),
+    archive(person("p1", { displayName: "Secret Four", livingStatus: "deceased", death: date("1990"), restriction: "PRIVACY" })),
+  ].map((item) => JSON.stringify(projectToPublicBundle(item, strict)));
+  expect(new Set(variants).size).toBe(1);
 });
