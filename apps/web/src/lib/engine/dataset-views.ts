@@ -164,6 +164,7 @@ export interface LedgerRow {
 	confidence: PublicPerson['confidence'];
 	sourceCount: number;
 	isLiving: boolean;
+	isRedactedPlaceholder?: boolean;
 	notableHighlight?: string;
 }
 
@@ -303,7 +304,8 @@ function indexBundle(bundle: PublishedBundle) {
 
 export function computeOverviewMetrics(bundle: PublishedBundle): OverviewMetrics {
 	const { stats } = bundle;
-	const verifiedOrDocumentedCount = bundle.people.filter(
+	const assessable = bundle.people.filter((p) => !p.isRedactedPlaceholder);
+	const verifiedOrDocumentedCount = assessable.filter(
 		(p) => p.epistemic === 'verified' || p.epistemic === 'documented'
 	).length;
 
@@ -326,9 +328,13 @@ export function computeOverviewMetrics(bundle: PublishedBundle): OverviewMetrics
 		.filter((g) => Number.isFinite(g.generation))
 		.sort((a, b) => a.generation - b.generation);
 
+	const epistemicCounts = new Map<EpistemicGrade, number>();
+	for (const p of assessable) {
+		epistemicCounts.set(p.epistemic, (epistemicCounts.get(p.epistemic) ?? 0) + 1);
+	}
 	const byEpistemic = EPISTEMIC_ORDER.map((grade) => ({
 		grade,
-		count: stats.byEpistemic[grade] ?? 0
+		count: epistemicCounts.get(grade) ?? 0
 	})).filter((g) => g.count > 0);
 
 	const byStatus = STATUS_ORDER.map((status) => ({
@@ -349,7 +355,7 @@ export function computeOverviewMetrics(bundle: PublishedBundle): OverviewMetrics
 		countryCount: topCountries.length,
 		topCountries,
 		verifiedOrDocumentedCount,
-		verifiedRatio: totalPeople > 0 ? verifiedOrDocumentedCount / totalPeople : 0,
+		verifiedRatio: assessable.length > 0 ? verifiedOrDocumentedCount / assessable.length : 0,
 		mysteryCount: bundle.mysteries.length,
 		highPriorityMysteryCount: bundle.mysteries.filter((m) => m.priority === 'high').length,
 		sourceCount: bundle.sources.length,
@@ -821,7 +827,11 @@ export function computeLedgerRows(
 			birthRaw: p.birth?.raw ?? (birthYear !== undefined ? String(birthYear) : '—'),
 			birthYear,
 			birthPlaceName: birthPlaceName || '—',
-			deathRaw: p.isLiving ? 'Living' : (p.death?.raw ?? (deathYear !== undefined ? String(deathYear) : '—')),
+			deathRaw: p.isRedactedPlaceholder
+				? 'Protected'
+				: p.isLiving
+					? 'Living'
+					: (p.death?.raw ?? (deathYear !== undefined ? String(deathYear) : '—')),
 			deathYear,
 			deathPlaceName: p.isLiving ? '—' : deathPlaceName || '—',
 			occupation: p.occupation,
@@ -830,6 +840,7 @@ export function computeLedgerRows(
 			confidence: p.confidence,
 			sourceCount: p.sourceIds?.length ?? 0,
 			isLiving: p.isLiving,
+			isRedactedPlaceholder: p.isRedactedPlaceholder,
 			notableHighlight: p.notableHighlight
 		});
 	}

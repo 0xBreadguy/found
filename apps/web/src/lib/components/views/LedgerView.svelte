@@ -12,8 +12,8 @@
 		STATUS_LABEL,
 		STATUS_ORDER,
 		TIER_META,
-		cleanName,
 		fmtInt,
+		personDisplayName,
 		shortPlace,
 		type Tier
 	} from '$lib/ui/format';
@@ -180,9 +180,9 @@
 							<button type="button" class="name-btn" onclick={(e) => { e.stopPropagation(); ui.openPerson(row.id, { expand: true }); }}>
 								<span class="mark">{#if tier}<TierMark {tier} size={10} />{/if}</span>
 								<span class="name-body">
-									<span class={['name truncate', tier === 1 && 'serif']} title={row.displayName}>{cleanName(row.displayName)}</span>
+									<span class={['name truncate', tier === 1 && 'serif']} title={personDisplayName(row)}>{personDisplayName(row)}</span>
 									<span class="sub truncate">
-										<span class="num sub-mobile">G{row.generation ?? '–'} · {row.isLiving ? 'Living' : `${row.birthYear ?? '?'}–${row.deathYear ?? '?'}`}</span>
+										<span class="num sub-mobile">G{row.generation ?? '–'} · {row.isRedactedPlaceholder ? 'Protected' : row.isLiving ? 'Living' : `${row.birthYear ?? '?'}–${row.deathYear ?? '?'}`}</span>
 										<span class="sub-desktop">{row.occupation ?? ''}</span>
 									</span>
 								</span>
@@ -194,7 +194,9 @@
 							<span class="place truncate">{placeText(row.birthPlaceName)}</span>
 						</td>
 						<td class="c-died">
-							{#if row.isLiving}
+							{#if row.isRedactedPlaceholder}
+								<span class="living">Protected</span>
+							{:else if row.isLiving}
 								<span class="living">Living</span>
 							{:else}
 								<span class="num">{row.deathYear ?? '—'}</span>
@@ -202,10 +204,14 @@
 							{/if}
 						</td>
 						<td class="c-conf">
-							{#if person}<ConfidenceMeter conf={confFor(person)} variant="score" size="sm" />{/if}
+							{#if row.isRedactedPlaceholder}
+								<span class="num">—</span>
+							{:else if person}
+								<ConfidenceMeter conf={confFor(person)} variant="score" size="sm" />
+							{/if}
 						</td>
-						<td class="c-src num">{row.sourceCount}</td>
-						<td class="c-status"><span class="status" data-status={row.researchStatus}>{STATUS_LABEL[row.researchStatus]}</span></td>
+						<td class="c-src num">{row.isRedactedPlaceholder ? '—' : row.sourceCount}</td>
+						<td class="c-status"><span class="status" data-status={row.researchStatus}>{row.isRedactedPlaceholder ? 'Protected' : STATUS_LABEL[row.researchStatus]}</span></td>
 					</tr>
 				{:else}
 					<tr><td colspan="7" class="empty serif">No one matches these filters.</td></tr>

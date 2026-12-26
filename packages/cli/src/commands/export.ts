@@ -7,8 +7,8 @@
 
 import {
   collectProtectedLivingNames,
+  explainLivingStatuses,
   projectToPublicBundle,
-  resolveLivingStatus,
   scanTextForPii,
   type PrivateArchive,
   type ProjectionMode,
@@ -34,9 +34,10 @@ function mask(text: string): string {
 
 /** Names that must not appear anywhere in the output under this policy. */
 function hiddenNames(archive: PrivateArchive, mode: ProjectionMode, referenceYear: number): string[] {
+  const decisions = explainLivingStatuses(archive, referenceYear);
   const hidden = new Set<string>();
   for (const person of archive.people) {
-    if (!person.restriction && resolveLivingStatus(person, archive, referenceYear) === "deceased") continue;
+    if (!decisions.get(person.id)?.protected) continue;
     if (!person.restriction && mode === "family-passcode" && person.consentedForFamilyView === true) continue;
     hidden.add(person.id);
   }
@@ -104,9 +105,21 @@ export function runExport(argv: string[]): number {
 
   writeFileAtomic(flags.out, serialized);
   const { stats } = bundle;
+  const decisions = explainLivingStatuses(archive, referenceYear);
+  let presumedProtected = 0;
+  for (const person of archive.people) {
+    const decision = decisions.get(person.id);
+    if (!decision?.protected) continue;
+    if (!person.restriction && mode === "family-passcode" && person.consentedForFamilyView === true) continue;
+    if (decision.status === "presumed_living" && decision.reason !== "restricted") presumedProtected++;
+  }
+  const protectedLabel =
+    stats.livingRedactedCount > 0 && presumedProtected > 0
+      ? `${stats.livingRedactedCount} protected, ${presumedProtected} without death record / ≤110`
+      : `${stats.livingRedactedCount} protected`;
   console.log(`Exported ${mode} bundle (reference year ${referenceYear}) -> ${flags.out}`);
   console.log(
-    `  people ${stats.totalPeople} (${stats.livingRedactedCount} living redacted) · events ${stats.eventCount}` +
+    `  people ${stats.totalPeople} (${protectedLabel}) · events ${stats.eventCount}` +
       ` · places ${stats.placeCount} · sources ${stats.sourceCount} · media ${stats.mediaCount}` +
       ` · mysteries ${stats.mysteryCount} · stories ${stats.storyCount}`,
   );

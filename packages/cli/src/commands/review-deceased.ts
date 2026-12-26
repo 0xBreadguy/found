@@ -12,8 +12,8 @@
 import {
   collectProtectedLivingNames,
   createReviewedText,
+  explainLivingStatuses,
   redactPii,
-  resolveLivingStatus,
   scanTextForPii,
   verifyReviewedText,
 } from "@found/core";
@@ -63,13 +63,13 @@ export function runReviewDeceased(argv: string[]): number {
   const reviewedAt = new Date().toISOString();
   const deceasedIds = new Set<string>();
   const hidden = new Set<string>();
+  const decisions = explainLivingStatuses(archive, referenceYear);
 
   for (const p of archive.people) {
     if (consentIds.has(p.id)) {
       p.consentedForFamilyView = true;
     }
-    const status = resolveLivingStatus(p, archive, referenceYear);
-    if (!p.restriction && status === "deceased") deceasedIds.add(p.id);
+    if (!decisions.get(p.id)?.protected) deceasedIds.add(p.id);
     else if (p.restriction || !p.consentedForFamilyView) hidden.add(p.id);
   }
   const hiddenLivingNames = collectProtectedLivingNames(archive.people, hidden);

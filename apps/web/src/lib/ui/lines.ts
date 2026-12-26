@@ -72,7 +72,9 @@ export function withAncestralLines(bundle: PublishedBundle): PublishedBundle {
 
 	return {
 		...bundle,
-		people: bundle.people.map((p) => (lineOf.has(p.id) ? { ...p, branch: lineOf.get(p.id) } : p)),
+		people: bundle.people.map((p) =>
+			!p.isRedactedPlaceholder && lineOf.has(p.id) ? { ...p, branch: lineOf.get(p.id) } : p
+		),
 		mysteries: bundle.mysteries.map((m) =>
 			!m.branch && lineOf.has(m.personId) ? { ...m, branch: lineOf.get(m.personId) } : m
 		)

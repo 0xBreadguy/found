@@ -65,11 +65,31 @@ export function verifyReviewedText(rt: ReviewedText): boolean {
   );
 }
 
+export type LivingReason =
+  | "marked_living"
+  | "restricted"
+  | "marked_deceased"
+  | "death_recorded"
+  | "age_over_limit"
+  | "birth_within_limit"
+  | "birth_unknown"
+  | "conflicting_dates"
+  | "parent_cycle";
+
+export interface LivingDecision {
+  status: LivingStatus;
+  protected: boolean;
+  reason: LivingReason;
+}
+
 function livingSolver(archive: PrivateArchive, referenceYear: number, maxAge: number) {
-  const latest = new Map<string, number>(),
+  const earliest = new Map<string, number>(),
+    latest = new Map<string, number>(),
     deaths = new Set<string>();
   const childYear = new Map<string, number>();
   function record(id: string, birth?: FuzzyDate) {
+    if (birth?.earliestYear != null)
+      earliest.set(id, Math.max(earliest.get(id) ?? 0, birth.earliestYear));
     if (birth?.latestYear != null)
       latest.set(id, Math.max(latest.get(id) ?? 0, birth.latestYear, birth.earliestYear ?? 0));
   }
@@ -91,7 +111,6 @@ function livingSolver(archive: PrivateArchive, referenceYear: number, maxAge: nu
   // bound. Use the same 12-year biological minimum as the chronology audit.
   const parents = new Map<string, string[]>(),
     pending = new Map<string, number>();
-  const people = new Map(archive.people.map((p) => [p.id, p]));
   for (const r of archive.relationships) {
     if (r.kind !== "biological_parent" || ["candidate", "disputed"].includes(r.epistemic)) continue;
     if (!parents.has(r.toId)) parents.set(r.toId, []);
@@ -101,8 +120,11 @@ function livingSolver(archive: PrivateArchive, referenceYear: number, maxAge: nu
   const ready = archive.people.filter((p) => !pending.has(p.id)).map((p) => p.id);
   for (const id of ready) {
     const child = childYear.get(id);
+    const earliestBirth = earliest.get(id);
     if (!latest.has(id) && child != null)
-      latest.set(id, Math.max(people.get(id)?.birth?.earliestYear ?? 0, child - 12));
+      latest.set(id, Math.max(earliestBirth ?? 0, child - 12));
+    else if (latest.has(id) && earliestBirth != null && earliestBirth > latest.get(id)!)
+      latest.set(id, earliestBirth);
     const bound = latest.get(id);
     for (const parent of parents.get(id) ?? []) {
       if (bound != null) childYear.set(parent, Math.max(childYear.get(parent) ?? 0, bound));
@@ -110,24 +132,37 @@ function livingSolver(archive: PrivateArchive, referenceYear: number, maxAge: nu
       if (!pending.get(parent)) ready.push(parent);
     }
   }
-  return (person: PrivatePerson): LivingStatus => {
-    if (person.livingStatus === "living") return "living";
+  return (person: PrivatePerson): LivingDecision => {
+    const restricted = Boolean(person.restriction);
+    if (person.livingStatus === "living")
+      return { status: "living", protected: true, reason: restricted ? "restricted" : "marked_living" };
+    if (person.livingStatus === "deceased")
+      return { status: "deceased", protected: restricted, reason: restricted ? "restricted" : "marked_deceased" };
     if (
-      person.livingStatus === "deceased" ||
       deaths.has(person.id) ||
       (person.death?.latestYear != null && person.death.latestYear <= referenceYear)
     )
-      return "deceased";
+      return { status: "deceased", protected: restricted, reason: restricted ? "restricted" : "death_recorded" };
+    if (pending.get(person.id))
+      return { status: "presumed_living", protected: true, reason: restricted ? "restricted" : "parent_cycle" };
     const birth = latest.get(person.id) ?? person.birth?.latestYear;
-    if (
-      birth != null &&
-      !pending.get(person.id) &&
-      referenceYear - birth > maxAge &&
-      (childYear.get(person.id) ?? birth) - birth <= maxAge
-    )
-      return "deceased";
-    return "presumed_living";
+    if (birth == null)
+      return { status: "presumed_living", protected: true, reason: restricted ? "restricted" : "birth_unknown" };
+    if ((childYear.get(person.id) ?? birth) - birth > maxAge)
+      return { status: "presumed_living", protected: true, reason: restricted ? "restricted" : "conflicting_dates" };
+    if (referenceYear - birth > maxAge)
+      return { status: "deceased", protected: restricted, reason: restricted ? "restricted" : "age_over_limit" };
+    return { status: "presumed_living", protected: true, reason: restricted ? "restricted" : "birth_within_limit" };
   };
+}
+
+export function explainLivingStatuses(
+  archive: PrivateArchive,
+  referenceYear: number,
+  maxAge = 110,
+): Map<string, LivingDecision> {
+  const decide = livingSolver(archive, referenceYear, maxAge);
+  return new Map(archive.people.map((person) => [person.id, decide(person)]));
 }
 
 export function resolveLivingStatus(
@@ -136,7 +171,7 @@ export function resolveLivingStatus(
   referenceYear: number,
   maxAge = 110,
 ): LivingStatus {
-  return livingSolver(archive, referenceYear, maxAge)(person);
+  return livingSolver(archive, referenceYear, maxAge)(person).status;
 }
 
 export function projectToPublicBundle(
@@ -156,7 +191,7 @@ export function projectToPublicBundle(
   for (const p of archive.people) {
     for (const identifier of p.privateIdentifiers ?? [])
       if (identifier.value.length >= 4) names.push(identifier.value);
-    if (!p.restriction && resolve(p) === "deceased") historical.add(p.id);
+    if (!resolve(p).protected) historical.add(p.id);
     else {
       living.add(p.id);
       if (p.restriction || policy.mode !== "family-passcode" || p.consentedForFamilyView !== true) {

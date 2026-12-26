@@ -197,6 +197,13 @@ export function cleanName(raw: string | undefined | null): string {
 	return name || raw.trim();
 }
 
+/** Display name for UI surfaces; keeps the serialized placeholder neutral. */
+export function personDisplayName(
+	person: Pick<PublicPerson, 'displayName' | 'isRedactedPlaceholder'>
+): string {
+	return person.isRedactedPlaceholder ? 'Protected relative' : cleanName(person.displayName);
+}
+
 /** "A. Example" — for tight spaces such as fan-chart slices. */
 export function shortName(raw: string | undefined | null, max = 14): string {
 	const name = cleanName(raw)

@@ -95,7 +95,12 @@
 	{#if archiveStore.warnings.length > 0 && !warningsDismissed}
 		<div class="notice" role="status">
 			<Icon name="info" size={14} />
-			<span class="truncate">{archiveStore.warnings.join(' · ')}</span>
+			<span class="notice-text">{archiveStore.warnings.join(' · ')}</span>
+			{#if archiveStore.sourceKind === 'local-file'}
+				<button type="button" class="link notice-action" onclick={() => archiveStore.openModal('drop-file')}>
+					Open updated file
+				</button>
+			{/if}
 			<button type="button" class="icon-btn" aria-label="Dismiss notice" onclick={() => (warningsDismissed = true)}>
 				<Icon name="close" size={14} />
 			</button>
@@ -227,14 +232,24 @@
 		align-items: center;
 		gap: 10px;
 		min-height: 36px;
-		padding: 2px 20px;
+		padding: 6px 20px;
 		border-bottom: 1px solid var(--line);
 		background: var(--sunken);
 		font-size: 12.5px;
+		line-height: 1.4;
 		color: var(--ink-2);
 	}
+	.notice-text {
+		flex: 1;
+		min-width: 0;
+	}
+	.notice-action {
+		flex: none;
+		white-space: nowrap;
+		font-size: 12.5px;
+	}
 	.notice .icon-btn {
-		margin-left: auto;
+		flex: none;
 		width: 28px;
 		height: 28px;
 	}

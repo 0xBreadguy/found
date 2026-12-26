@@ -19,6 +19,7 @@
 		isPdf,
 		lifespan,
 		pathOf,
+		personDisplayName,
 		prettyCaption,
 		shortPlace,
 		sourceHeading
@@ -144,7 +145,7 @@
 	class={['dossier', ui.dossierExpanded && 'expanded', dragY !== null && 'dragging']}
 	style:--peek="{peekHeight}px"
 	style:--drag="{dragY ?? 0}px"
-	aria-label="Person dossier: {cleanName(person.displayName)}"
+	aria-label="Person dossier: {personDisplayName(person)}"
 	in:enter
 	out:exit
 >
@@ -191,7 +192,7 @@
 					/>
 				{/if}
 				<div class="ident-text">
-					<h2 class="name display" title={person.displayName}>{cleanName(person.displayName)}</h2>
+					<h2 class="name display" title={personDisplayName(person)}>{personDisplayName(person)}</h2>
 					<p class="vitals num">
 						<span>{lifespan(person)}</span>
 						<span class="dot">·</span>
@@ -208,14 +209,16 @@
 					<Icon name="target" size={13} /> Tree is viewed from this person
 				{:else if kinship?.found && rootPerson}
 					<Icon name="route" size={13} />
-					<span><strong>{kinship.label}</strong> of {cleanName(rootPerson.displayName)}</span>
+					<span><strong>{kinship.label}</strong> of {personDisplayName(rootPerson)}</span>
 				{:else if isProband}
 					<Icon name="home" size={13} /> Home person of this archive
 				{/if}
 			</p>
-			<div class="head-meter">
-				<ConfidenceMeter {conf} variant="full" />
-			</div>
+			{#if !person.isRedactedPlaceholder}
+				<div class="head-meter">
+					<ConfidenceMeter {conf} variant="full" />
+				</div>
+			{/if}
 		</header>
 
 		<div class="actions">
@@ -231,37 +234,67 @@
 	</div>
 
 	<div class="body scroll-y" bind:this={bodyEl}>
-		<!-- Confidence breakdown -->
-		<section class="sec">
-			<h3 class="kicker sec-title">Confidence breakdown</h3>
-			<div class="conf-card">
-				<div class="conf-top">
-					<ConfidenceMeter {conf} variant="bars" size="lg" />
-					<div class="conf-grade">
-						<span class="conf-label">{conf.tierLabel}</span>
-						<span class="conf-sub">Strength {conf.bars} of 5</span>
-					</div>
-					<div class="conf-score">
-						<span class="num score-n">{conf.score}</span>
-						<span class="num score-d">/100</span>
+		{#if person.isRedactedPlaceholder}
+			<section class="sec">
+				<div class="protected">
+					<Icon name="shield" size={16} />
+					<div class="protected-body">
+						<p>
+							Details are withheld for people who are living, marked private, or have no death
+							record and could still be 110 or younger. This label does not confirm whether someone
+							is alive.
+						</p>
+						{#if archiveStore.sourceKind === 'local-file'}
+							<p class="protected-hint">
+								Has this person passed away? Mark them deceased in your genealogy app (an exact date
+								isn’t required — <span class="num">1 DEAT Y</span> is enough), export again, and
+								reopen the file.
+							</p>
+							<button
+								type="button"
+								class="btn btn--sm protected-btn"
+								onclick={() => archiveStore.openModal('drop-file')}
+							>
+								<Icon name="folder" size={14} />
+								Open updated file
+							</button>
+						{/if}
 					</div>
 				</div>
-				<div class="score-track" aria-hidden="true"><span style:width="{conf.score}%"></span></div>
-				<dl class="conf-rows">
-					<div><dt>Epistemic grade</dt><dd>{GRADE_LABEL[conf.epistemic]}</dd></div>
-					<div><dt>Research status</dt><dd>{STATUS_LABEL[conf.researchStatus]}</dd></div>
-					<div><dt>Researcher confidence</dt><dd>{CONFIDENCE_WORD[conf.confidence] ?? conf.confidence}</dd></div>
-					<div><dt>Sources cited</dt><dd class="num">{conf.sourceCount}</dd></div>
-					<div><dt>Evidence on file</dt><dd class="num">{conf.mediaCount}</dd></div>
-					<div>
-						<dt>Contradictions</dt>
-						<dd class={[conf.hasContradictions && 'accent']}>
-							{conf.hasContradictions ? `${profile.contradictions.length} on record` : 'None on record'}
-						</dd>
+			</section>
+		{:else}
+			<!-- Confidence breakdown -->
+			<section class="sec">
+				<h3 class="kicker sec-title">Confidence breakdown</h3>
+				<div class="conf-card">
+					<div class="conf-top">
+						<ConfidenceMeter {conf} variant="bars" size="lg" />
+						<div class="conf-grade">
+							<span class="conf-label">{conf.tierLabel}</span>
+							<span class="conf-sub">Strength {conf.bars} of 5</span>
+						</div>
+						<div class="conf-score">
+							<span class="num score-n">{conf.score}</span>
+							<span class="num score-d">/100</span>
+						</div>
 					</div>
-				</dl>
-			</div>
-		</section>
+					<div class="score-track" aria-hidden="true"><span style:width="{conf.score}%"></span></div>
+					<dl class="conf-rows">
+						<div><dt>Epistemic grade</dt><dd>{GRADE_LABEL[conf.epistemic]}</dd></div>
+						<div><dt>Research status</dt><dd>{STATUS_LABEL[conf.researchStatus]}</dd></div>
+						<div><dt>Researcher confidence</dt><dd>{CONFIDENCE_WORD[conf.confidence] ?? conf.confidence}</dd></div>
+						<div><dt>Sources cited</dt><dd class="num">{conf.sourceCount}</dd></div>
+						<div><dt>Evidence on file</dt><dd class="num">{conf.mediaCount}</dd></div>
+						<div>
+							<dt>Contradictions</dt>
+							<dd class={[conf.hasContradictions && 'accent']}>
+								{conf.hasContradictions ? `${profile.contradictions.length} on record` : 'None on record'}
+							</dd>
+						</div>
+					</dl>
+				</div>
+			</section>
+		{/if}
 
 		{#if sig}
 			<section class="sec">
@@ -273,16 +306,6 @@
 			</section>
 		{/if}
 
-		{#if person.isRedactedPlaceholder}
-			<section class="sec">
-				<p class="protected">
-					<Icon name="shield" size={16} />
-					This is a living relative. Their details are withheld by construction and never leave the
-					private archive.
-				</p>
-			</section>
-		{/if}
-
 		{#if person.summary}
 			<section class="sec">
 				<h3 class="kicker sec-title">Biography</h3>
@@ -290,49 +313,51 @@
 			</section>
 		{/if}
 
-		<section class="sec">
-			<h3 class="kicker sec-title">Vital record</h3>
-			<dl class="facts">
-				<div>
-					<dt>Born</dt>
-					<dd>
-						<span class="num">{person.birth?.raw ?? '—'}</span>
-						{#if profile.birthPlace}
-							<button type="button" class="place-link" onclick={() => showPlace(profile.birthPlace)}>
-								{shortPlace(profile.birthPlace.canonicalName, 3)}
-							</button>
-						{/if}
-					</dd>
-				</div>
-				<div>
-					<dt>Died</dt>
-					<dd>
-						<span class="num">{person.isLiving ? 'Living' : (person.death?.raw ?? '—')}</span>
-						{#if profile.deathPlace}
-							<button type="button" class="place-link" onclick={() => showPlace(profile.deathPlace)}>
-								{shortPlace(profile.deathPlace.canonicalName, 3)}
-							</button>
-						{/if}
-					</dd>
-				</div>
-				{#if profile.burialPlace}
+		{#if !person.isRedactedPlaceholder}
+			<section class="sec">
+				<h3 class="kicker sec-title">Vital record</h3>
+				<dl class="facts">
 					<div>
-						<dt>Buried</dt>
+						<dt>Born</dt>
 						<dd>
-							<button type="button" class="place-link" onclick={() => showPlace(profile.burialPlace)}>
-								{shortPlace(profile.burialPlace.canonicalName, 3)}
-							</button>
+							<span class="num">{person.birth?.raw ?? '—'}</span>
+							{#if profile.birthPlace}
+								<button type="button" class="place-link" onclick={() => showPlace(profile.birthPlace)}>
+									{shortPlace(profile.birthPlace.canonicalName, 3)}
+								</button>
+							{/if}
 						</dd>
 					</div>
-				{/if}
-				{#if person.occupation}
-					<div><dt>Occupation</dt><dd>{person.occupation}</dd></div>
-				{/if}
-				{#if person.nameVariants && person.nameVariants.length > 0}
-					<div><dt>Also recorded as</dt><dd>{person.nameVariants.join(' · ')}</dd></div>
-				{/if}
-			</dl>
-		</section>
+					<div>
+						<dt>Died</dt>
+						<dd>
+							<span class="num">{person.isLiving ? 'Living' : (person.death?.raw ?? '—')}</span>
+							{#if profile.deathPlace}
+								<button type="button" class="place-link" onclick={() => showPlace(profile.deathPlace)}>
+									{shortPlace(profile.deathPlace.canonicalName, 3)}
+								</button>
+							{/if}
+						</dd>
+					</div>
+					{#if profile.burialPlace}
+						<div>
+							<dt>Buried</dt>
+							<dd>
+								<button type="button" class="place-link" onclick={() => showPlace(profile.burialPlace)}>
+									{shortPlace(profile.burialPlace.canonicalName, 3)}
+								</button>
+							</dd>
+						</div>
+					{/if}
+					{#if person.occupation}
+						<div><dt>Occupation</dt><dd>{person.occupation}</dd></div>
+					{/if}
+					{#if person.nameVariants && person.nameVariants.length > 0}
+						<div><dt>Also recorded as</dt><dd>{person.nameVariants.join(' · ')}</dd></div>
+					{/if}
+				</dl>
+			</section>
+		{/if}
 
 		{#if person.warmWith}
 			<section class="sec">
@@ -518,23 +543,25 @@
 		{/if}
 	</div>
 
-	<footer class="collab">
-		<p class="kicker collab-title">Know something we don't?</p>
-		<div class="collab-row">
-			<button type="button" class="btn btn--sm" onclick={() => ui.openIntake('submit-document', { personId: person.id })}>
-				<Icon name="upload" size={14} />
-				Contribute document
-			</button>
-			<button type="button" class="btn btn--sm" onclick={() => ui.openIntake('dispute', { personId: person.id })}>
-				<Icon name="flag" size={14} />
-				Dispute a fact
-			</button>
-			<button type="button" class="btn btn--sm" onclick={() => ui.openIntake('suggest-node', { personId: person.id })}>
-				<Icon name="user-plus" size={14} />
-				Suggest relative
-			</button>
-		</div>
-	</footer>
+	{#if !person.isRedactedPlaceholder && archiveStore.sourceKind !== 'local-file'}
+		<footer class="collab">
+			<p class="kicker collab-title">Know something we don't?</p>
+			<div class="collab-row">
+				<button type="button" class="btn btn--sm" onclick={() => ui.openIntake('submit-document', { personId: person.id })}>
+					<Icon name="upload" size={14} />
+					Contribute document
+				</button>
+				<button type="button" class="btn btn--sm" onclick={() => ui.openIntake('dispute', { personId: person.id })}>
+					<Icon name="flag" size={14} />
+					Dispute a fact
+				</button>
+				<button type="button" class="btn btn--sm" onclick={() => ui.openIntake('suggest-node', { personId: person.id })}>
+					<Icon name="user-plus" size={14} />
+					Suggest relative
+				</button>
+			</div>
+		</footer>
+	{/if}
 </aside>
 
 <style>
@@ -757,12 +784,36 @@
 
 	.protected {
 		display: flex;
+		align-items: flex-start;
 		gap: 10px;
 		font-size: 13px;
 		line-height: 1.5;
 		color: var(--ink-2);
 	}
 	.protected :global(svg) {
+		flex: none;
+		margin-top: 2px;
+	}
+	.protected-body {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 10px;
+		min-width: 0;
+		text-wrap: pretty;
+	}
+	.protected-hint {
+		color: var(--ink-3);
+	}
+	.protected-hint .num {
+		font-size: 11.5px;
+		padding: 1px 4px;
+		border-radius: 3px;
+		background: var(--sunken);
+		color: var(--ink);
+		white-space: nowrap;
+	}
+	.protected-btn {
 		margin-top: 2px;
 	}
 
