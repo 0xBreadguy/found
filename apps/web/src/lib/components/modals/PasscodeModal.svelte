@@ -52,7 +52,7 @@
 	</form>
 	{#snippet footer()}
 		<button type="button" class="btn btn--ghost" onclick={() => archiveStore.closeModal()}>Cancel</button>
-		<button type="submit" form="passcode-form" class="btn btn--primary" disabled={busy || !passcode.trim()}>
+		<button type="button" class="btn btn--primary" disabled={busy || !passcode.trim()} onclick={unlock}>
 			{#if busy}<Icon name="spinner" size={14} spin />{:else}<Icon name="lock" size={14} />{/if}
 			Unlock
 		</button>

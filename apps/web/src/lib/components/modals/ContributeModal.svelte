@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import type { EventKind } from '@found/core/schema';
 	import Icon from '../Icon.svelte';
 	import ModalShell from './ModalShell.svelte';
@@ -35,6 +36,7 @@
 	let busy = $state(false);
 	let outcome = $state<IntakeOutcome | null>(null);
 	let fileInput: HTMLInputElement | null = $state(null);
+	let formEl: HTMLFormElement | null = $state(null);
 
 	// Mysteries about the chosen people come first; the rest stay reachable.
 	const mysteries = $derived.by(() => {
@@ -46,9 +48,14 @@
 	});
 
 	const totalBytes = $derived(files.reduce((sum, file) => sum + file.size, 0));
-	const valid = $derived(
-		title.trim() !== '' && notes.trim() !== '' && contributor.name.trim() !== '' && totalBytes <= maxTotal
-	);
+	const hasContent = $derived(notes.trim() !== '' || files.length > 0);
+	const valid = $derived(hasContent && contributor.name.trim() !== '' && totalBytes <= maxTotal);
+	const missingLabels = $derived.by(() => {
+		const list: string[] = [];
+		if (!hasContent) list.push('a note or file');
+		if (!contributor.name.trim()) list.push('your name');
+		return list;
+	});
 
 	function addFiles(list: FileList | null | undefined) {
 		if (!list) return;
@@ -83,10 +90,12 @@
 	}
 
 	function payload(): DocumentSubmissionPayload {
+		const fallbackTitle =
+			files[0]?.name || notes.trim().split('\n')[0]?.slice(0, 80) || 'Family clue';
 		return {
 			submitterName: contributor.name.trim(),
 			submitterRelation: contributor.relation.trim() || undefined,
-			title: title.trim(),
+			title: title.trim() || fallbackTitle,
 			notes: notes.trim(),
 			associatedPersonIds: personIds,
 			associatedMysteryId: mysteryId || undefined,
@@ -100,10 +109,20 @@
 	async function submit(event?: Event) {
 		event?.preventDefault();
 		tried = true;
-		if (!valid || busy) return;
+		if (!valid || busy) {
+			await tick();
+			const bad = formEl?.querySelector<HTMLElement>('[aria-invalid="true"], .invalid, .form-error');
+			bad?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+			bad?.focus?.({ preventScroll: true });
+			return;
+		}
 		busy = true;
 		outcome = await deliver({ kind: 'document', payload: payload() });
 		busy = false;
+		if (outcome && !outcome.ok) {
+			await tick();
+			formEl?.querySelector<HTMLElement>('.form-error')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+		}
 	}
 
 	function fallback() {
@@ -120,7 +139,7 @@
 	{#if outcome?.ok}
 		<IntakeDone {outcome} noun="document" />
 	{:else}
-		<form class="form-stack" id="contribute-form" onsubmit={submit} novalidate>
+		<form class="form-stack" id="contribute-form" bind:this={formEl} onsubmit={submit} novalidate>
 			<IntakeNote />
 
 			<div class="field">
@@ -183,15 +202,13 @@
 			</div>
 
 			<div class="field">
-				<label for="c-title">What is it?<span class="req" aria-hidden="true"> *</span></label>
+				<label for="c-title">What is it?</label>
 				<input
 					id="c-title"
 					class="input"
 					data-autofocus
-					placeholder="e.g. 1908 marriage certificate, family Bible page"
+					placeholder="Optional · e.g. 1908 marriage certificate, family note"
 					bind:value={title}
-					aria-invalid={tried && !title.trim()}
-					required
 				/>
 			</div>
 
@@ -237,8 +254,8 @@
 					class="textarea"
 					placeholder="Names, dates and anything written on it. Where has it been kept?"
 					bind:value={notes}
-					aria-invalid={tried && !notes.trim()}
-					required
+					aria-invalid={tried && !hasContent}
+					required={files.length === 0}
 				></textarea>
 			</div>
 
@@ -260,7 +277,7 @@
 					These files come to {fmtBytes(totalBytes)}, over the {fmtBytes(maxTotal)} one submission can carry. Remove one and send it separately.
 				</p>
 			{:else if tried && !valid}
-				<p class="form-error" role="alert">Add a title, a short description and your name so the keeper can follow up.</p>
+				<p class="form-error" role="alert">Please fill in: {missingLabels.join(', ')}.</p>
 			{/if}
 			{#if outcome && !outcome.ok}
 				<div class="form-error" role="alert">
@@ -275,8 +292,15 @@
 		{#if outcome?.ok}
 			<button type="button" class="btn btn--primary" onclick={() => archiveStore.closeModal()}>Done</button>
 		{:else}
+			{#if tried && !valid}
+				<p class="foot-hint" role="alert">
+					{totalBytes > maxTotal
+						? 'Files exceed the submission size limit.'
+						: `Missing: ${missingLabels.join(', ')}`}
+				</p>
+			{/if}
 			<button type="button" class="btn btn--ghost" onclick={() => archiveStore.closeModal()}>Cancel</button>
-			<button type="submit" form="contribute-form" class="btn btn--primary" disabled={busy}>
+			<button type="button" class="btn btn--primary" disabled={busy} onclick={submit}>
 				{#if busy}<Icon name="spinner" size={14} spin />{/if}
 				{intakeIsLive() ? 'Send for review' : 'Save receipt file'}
 			</button>
@@ -364,5 +388,10 @@
 	.form-error {
 		justify-content: space-between;
 		flex-wrap: wrap;
+	}
+	.foot-hint {
+		flex-basis: 100%;
+		font-size: 12px;
+		color: var(--danger);
 	}
 </style>

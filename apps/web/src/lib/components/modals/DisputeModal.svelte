@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import Icon from '../Icon.svelte';
 	import ModalShell from './ModalShell.svelte';
 	import IntakeNote from './IntakeNote.svelte';
@@ -31,6 +32,7 @@
 	let tried = $state(false);
 	let busy = $state(false);
 	let outcome = $state<IntakeOutcome | null>(null);
+	let formEl: HTMLFormElement | null = $state(null);
 
 	const profile = $derived(
 		archiveStore.bundle && personIds[0] ? getPersonProfile(archiveStore.bundle, personIds[0]) : null
@@ -65,6 +67,13 @@
 	});
 
 	const valid = $derived(personIds.length === 1 && reason.trim() !== '' && contributor.name.trim() !== '');
+	const missingLabels = $derived.by(() => {
+		const list: string[] = [];
+		if (personIds.length === 0) list.push('person');
+		if (!reason.trim()) list.push('reason');
+		if (!contributor.name.trim()) list.push('your name');
+		return list;
+	});
 
 	function payload(): DisputeSubmissionPayload {
 		return {
@@ -82,7 +91,13 @@
 	async function submit(event?: Event) {
 		event?.preventDefault();
 		tried = true;
-		if (!valid || busy) return;
+		if (!valid || busy) {
+			await tick();
+			const bad = formEl?.querySelector<HTMLElement>('[aria-invalid="true"], .invalid, .form-error');
+			bad?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+			bad?.focus?.({ preventScroll: true });
+			return;
+		}
 		busy = true;
 		outcome = await deliver({ kind: 'dispute', payload: payload() });
 		busy = false;
@@ -93,7 +108,7 @@
 	{#if outcome?.ok}
 		<IntakeDone {outcome} noun="correction" />
 	{:else}
-		<form class="form-stack" id="dispute-form" onsubmit={submit} novalidate>
+		<form class="form-stack" id="dispute-form" bind:this={formEl} onsubmit={submit} novalidate>
 			<IntakeNote />
 
 			<PersonField
@@ -174,8 +189,11 @@
 		{#if outcome?.ok}
 			<button type="button" class="btn btn--primary" onclick={() => archiveStore.closeModal()}>Done</button>
 		{:else}
+			{#if tried && !valid}
+				<p class="foot-hint" role="alert">Missing: {missingLabels.join(', ')}</p>
+			{/if}
 			<button type="button" class="btn btn--ghost" onclick={() => archiveStore.closeModal()}>Cancel</button>
-			<button type="submit" form="dispute-form" class="btn btn--primary" disabled={busy}>
+			<button type="button" class="btn btn--primary" disabled={busy} onclick={submit}>
 				{#if busy}<Icon name="spinner" size={14} spin />{/if}
 				{intakeIsLive() ? 'Send dispute' : 'Save receipt file'}
 			</button>
@@ -208,6 +226,11 @@
 	.form-error {
 		justify-content: space-between;
 		flex-wrap: wrap;
+	}
+	.foot-hint {
+		flex-basis: 100%;
+		font-size: 12px;
+		color: var(--danger);
 	}
 	@media (max-width: 560px) {
 		.compare {
