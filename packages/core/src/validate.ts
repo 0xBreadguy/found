@@ -1,20 +1,21 @@
 import { assertSupportedSchemaVersion, type PublishedBundle } from "./schema";
-import { isPublicMediaPath, scanTextForPii } from "./pii";
+import { isPublicMediaPath, scanner } from "./pii";
 
 // This boundary accepts JSON from outside the process. Reject unknown keys
 // even deep inside otherwise valid records before granting the public brand.
 type Rule = (value: unknown) => boolean;
-const string: Rule = (v) => typeof v === "string" && scanTextForPii(v).clean;
+const baseScan = scanner([]);
+const string: Rule = (v) => typeof v === "string" && baseScan(v).clean;
 const number: Rule = (v) => Number.isFinite(v);
 const bool: Rule = (v) => typeof v === "boolean";
 const array =
   (rule: Rule): Rule =>
   (v) =>
     Array.isArray(v) && v.every(rule);
-const one =
-  (values: string): Rule =>
-  (v) =>
-    typeof v === "string" && values.split(" ").includes(v);
+const one = (values: string): Rule => {
+  const allowed = new Set(values.split(" "));
+  return (v) => typeof v === "string" && allowed.has(v);
+};
 function record(value: unknown): value is Record<string, unknown> {
   return (
     !!value &&
@@ -24,9 +25,10 @@ function record(value: unknown): value is Record<string, unknown> {
   );
 }
 function shape(required: Record<string, Rule>, optional: Record<string, Rule> = {}): Rule {
+  const requiredEntries = Object.entries(required);
   return (v) =>
     record(v) &&
-    Object.entries(required).every(([k, rule]) => Object.hasOwn(v, k) && rule(v[k])) &&
+    requiredEntries.every(([k, rule]) => Object.hasOwn(v, k) && rule(v[k])) &&
     Object.keys(v).every(
       (k) =>
         Object.hasOwn(required, k) ||

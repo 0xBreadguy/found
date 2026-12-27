@@ -8,7 +8,7 @@ import {
 	explainLivingStatuses,
 	parseGedcomToArchive,
 	projectToPublicBundle,
-	scanTextForPii,
+	scanner,
 	validatePublishedBundle,
 	type MediaCategory,
 	type PrivateArchive,
@@ -151,12 +151,13 @@ function redactLivingForLocalView(bundle: PublishedBundle): { bundle: PublishedB
 	const living = new Set(bundle.people.filter((p) => p.isLiving).map((p) => p.id));
 	// Reuse core's shared name collector (catches 3+ word short forms & variants).
 	const scanNames = collectProtectedLivingNames(named, living).filter((n) => n.trim().length >= 4);
+	const scan = scanNames.length > 0 ? scanner(scanNames) : null;
 	const namesLiving = (value: unknown): boolean => {
-		if (scanNames.length === 0 || value === undefined) return false;
+		if (!scan || value === undefined) return false;
 		const text = typeof value === 'string' ? value : JSON.stringify(value);
 		// Only the name rule matters here: every string already passed the
 		// validator's own scan for addresses, phone numbers and the like.
-		return scanTextForPii(text, scanNames).findings.some((f) => f.kind === 'living_name');
+		return scan(text).findings.some((f) => f.kind === 'living_name');
 	};
 	const touchesLiving = (ids: string[] | undefined) => ids?.some((id) => living.has(id)) ?? false;
 
@@ -196,10 +197,10 @@ function redactLivingForLocalView(bundle: PublishedBundle): { bundle: PublishedB
 			: { ...r, sourceIds: refs(r.sourceIds) }
 	);
 	const events = bundle.events
-		.filter((e) => !touchesLiving(e.personIds) && !namesLiving([e.description, e.placeLabel]))
+		.filter((e) => !touchesLiving(e.personIds) && !namesLiving(e.description) && !namesLiving(e.placeLabel))
 		.map((e) => ({ ...e, sourceIds: refs(e.sourceIds) }));
 	const media = bundle.media
-		.filter((m) => !touchesLiving(m.mentions) && !namesLiving([m.caption, m.src]))
+		.filter((m) => !touchesLiving(m.mentions) && !namesLiving(m.caption) && !namesLiving(m.src))
 		.map((m) => (m.sourceId && !sourceIds.has(m.sourceId) ? { ...m, sourceId: undefined } : m));
 	const stories = bundle.stories.filter((s) => !touchesLiving(s.personIds) && !namesLiving(s));
 	const mysteries = bundle.mysteries.filter((m) => !living.has(m.personId) && !namesLiving(m));
@@ -369,14 +370,6 @@ function parseGedcomPayload(text: string, fileName: string, referenceYear: numbe
 	// to the same normalized file path so any file shared with a living or restricted
 	// person is withheld completely.
 	const wanted = new Map<string, string[]>();
-	const shown = new Map(
-		bundle.people.filter((p) => !p.isLiving && !p.isRedactedPlaceholder).map((p) => [p.id, p])
-	);
-	const hiddenIds = new Set(archive.people.filter((p) => !shown.has(p.id)).map((p) => p.id));
-	const withheld = collectProtectedLivingNames(archive.people, hiddenIds).filter(
-		(n) => n.trim().length >= 4
-	);
-
 	const grouped = new Map<
 		string,
 		{ src: string; caption: string; category: MediaCategory; mimeType: string; mentions: Set<string> }
@@ -398,6 +391,16 @@ function parseGedcomPayload(text: string, fileName: string, referenceYear: numbe
 			});
 		}
 	}
+	if (grouped.size === 0) return { bundle, warnings, wanted };
+
+	const shown = new Map(
+		bundle.people.filter((p) => !p.isLiving && !p.isRedactedPlaceholder).map((p) => [p.id, p])
+	);
+	const hiddenIds = new Set(archive.people.filter((p) => !shown.has(p.id)).map((p) => p.id));
+	const withheld = collectProtectedLivingNames(archive.people, hiddenIds).filter(
+		(n) => n.trim().length >= 4
+	);
+	const scan = scanner(withheld);
 
 	const media: PublicMediaItem[] = [];
 	for (const [key, entry] of grouped) {
@@ -414,7 +417,7 @@ function parseGedcomPayload(text: string, fileName: string, referenceYear: numbe
 			category,
 			src: entry.src,
 			mimeType: entry.mimeType,
-			caption: scanTextForPii(label, withheld).clean ? label : fallback,
+			caption: scan(label).clean ? label : fallback,
 			mentions
 		};
 		media.push(item);
