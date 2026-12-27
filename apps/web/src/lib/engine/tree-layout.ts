@@ -921,7 +921,8 @@ export function computeTreeLayout(
 		const ringWidth = options.fanRingWidth ?? 78;
 		const sweep = options.fanSweepRadians ?? Math.PI * 2;
 		const startOffset = options.fanStartAngle ?? -Math.PI / 2;
-		const fanMaxGen = Math.min(maxGenUp, 7); // 2^7 = 128 outer slots keeps SVG crisp
+		const fullCircle = sweep >= Math.PI * 2 - 1e-6;
+		const minArcPx = 20;
 
 		const nodes: TreeDisplayNode[] = [];
 		const edges: TreeDisplayEdge[] = [];
@@ -961,89 +962,181 @@ export function computeTreeLayout(
 		};
 		nodes.push(rootNode);
 
-		const walkFan = (
-			childNode: TreeDisplayNode,
-			gen: number,
-			slotIndex: number,
-			lineageStack: Set<string>
-		) => {
-			if (gen > fanMaxGen) return;
-			const parents = (index.parentsByChild.get(childNode.personId) ?? []).slice(0, 2);
-			const slotCount = 1 << gen;
-			const anglePerSlot = sweep / slotCount;
+		interface FanRingEntry {
+			node: TreeDisplayNode;
+			rawStart: number;
+			rawEnd: number;
+			slotIndex: number;
+			lineage: Set<string>;
+			expand: boolean;
+		}
+
+		// Walk generation-by-generation (BFS) passing canonical [rawStart, rawEnd]
+		// recursively so depth is uncapped (no 1 << gen overflow), pedigree-collapse
+		// ancestors expand only once at their shallowest generation, and each ring
+		// can widen sparse outer slices into empty adjacent space without overlap.
+		let currentRing: FanRingEntry[] = [
+			{
+				node: rootNode,
+				rawStart: startOffset,
+				rawEnd: startOffset + sweep,
+				slotIndex: 0,
+				lineage: new Set([fallbackRootId]),
+				expand: true
+			}
+		];
+
+		for (let gen = 1; gen <= maxGenUp && currentRing.length > 0; gen++) {
 			const innerRadius = centerRadius + (gen - 1) * ringWidth;
 			const outerRadius = innerRadius + ringWidth;
+			const midR = (innerRadius + outerRadius) / 2;
+			const slotCount = Math.pow(2, gen);
+			const nextRing: FanRingEntry[] = [];
 
-			parents.forEach((pLink, idx) => {
-				const person = index.personMap.get(pLink.parentId);
-				if (!person) return;
+			for (const entry of currentRing) {
+				if (!entry.expand) continue;
+				const parents = (index.parentsByChild.get(entry.node.personId) ?? []).slice(0, 2);
+				const halfSpan = (entry.rawEnd - entry.rawStart) / 2;
 
-				const pSlot = slotIndex * 2 + idx;
-				const startAngle = startOffset + pSlot * anglePerSlot;
-				const endAngle = startAngle + anglePerSlot;
-				const midAngle = (startAngle + endAngle) / 2;
-				const midR = (innerRadius + outerRadius) / 2;
+				parents.forEach((pLink, idx) => {
+					const person = index.personMap.get(pLink.parentId);
+					if (!person) return;
 
-				const existingPrimary = primaryByPerson.get(pLink.parentId);
-				const isRepeat = Boolean(existingPrimary);
-				const occId = `fan:${gen}:${pSlot}:${++occCounter}:${pLink.parentId}`;
-				if (!existingPrimary) {
-					primaryByPerson.set(pLink.parentId, occId);
-				} else {
-					repeatCount++;
-				}
-				maxObservedGen = Math.max(maxObservedGen, gen);
+					const rawStart = entry.rawStart + idx * halfSpan;
+					const rawEnd = rawStart + halfSpan;
+					const rawMid = (rawStart + rawEnd) / 2;
+					const pSlot = entry.slotIndex * 2 + idx;
 
-				const pNode: TreeDisplayNode = {
-					occurrenceId: occId,
-					personId: pLink.parentId,
-					person,
-					generation: gen,
-					depth: gen,
-					x: Math.cos(midAngle) * midR,
-					y: Math.sin(midAngle) * midR,
-					width: ringWidth,
-					height: Math.max(20, anglePerSlot * midR),
-					isRepeatOccurrence: isRepeat,
-					primaryOccurrenceId: existingPrimary,
-					parentOccurrenceIds: [],
-					childOccurrenceIds: [childNode.occurrenceId],
-					spouseOccurrenceIds: [],
-					edgeKind: pLink.kind,
-					side: 'ancestor',
-					fan: {
-						innerRadius,
-						outerRadius,
-						startAngle,
-						endAngle,
-						midAngle,
-						slotIndex: pSlot,
-						slotCount
+					const existingPrimary = primaryByPerson.get(pLink.parentId);
+					const isRepeat = Boolean(existingPrimary);
+					const occId = `fan:${gen}:${++occCounter}:${pLink.parentId}`;
+					if (!existingPrimary) {
+						primaryByPerson.set(pLink.parentId, occId);
+					} else {
+						repeatCount++;
 					}
-				};
+					maxObservedGen = Math.max(maxObservedGen, gen);
 
-				childNode.parentOccurrenceIds.push(occId);
-				nodes.push(pNode);
-				edges.push({
-					id: `edge:${occId}->${childNode.occurrenceId}`,
-					fromOccurrenceId: occId,
-					toOccurrenceId: childNode.occurrenceId,
-					fromPersonId: pNode.personId,
-					toPersonId: childNode.personId,
-					kind: pLink.kind,
-					epistemic: pLink.epistemic,
-					isRepeatLink: isRepeat
+					const pNode: TreeDisplayNode = {
+						occurrenceId: occId,
+						personId: pLink.parentId,
+						person,
+						generation: gen,
+						depth: gen,
+						x: Math.cos(rawMid) * midR,
+						y: Math.sin(rawMid) * midR,
+						width: ringWidth,
+						height: Math.max(20, (rawEnd - rawStart) * midR),
+						isRepeatOccurrence: isRepeat,
+						primaryOccurrenceId: existingPrimary,
+						parentOccurrenceIds: [],
+						childOccurrenceIds: [entry.node.occurrenceId],
+						spouseOccurrenceIds: [],
+						edgeKind: pLink.kind,
+						side: 'ancestor',
+						fan: {
+							innerRadius,
+							outerRadius,
+							startAngle: rawStart,
+							endAngle: rawEnd,
+							midAngle: rawMid,
+							slotIndex: pSlot,
+							slotCount
+						}
+					};
+
+					entry.node.parentOccurrenceIds.push(occId);
+					nodes.push(pNode);
+					edges.push({
+						id: `edge:${occId}->${entry.node.occurrenceId}`,
+						fromOccurrenceId: occId,
+						toOccurrenceId: entry.node.occurrenceId,
+						fromPersonId: pNode.personId,
+						toPersonId: entry.node.personId,
+						kind: pLink.kind,
+						epistemic: pLink.epistemic,
+						isRepeatLink: isRepeat
+					});
+
+					const canExpand = !isRepeat && !entry.lineage.has(pLink.parentId);
+					const nextLineage = canExpand ? new Set(entry.lineage) : entry.lineage;
+					if (canExpand) nextLineage.add(pLink.parentId);
+
+					nextRing.push({
+						node: pNode,
+						rawStart,
+						rawEnd,
+						slotIndex: pSlot,
+						lineage: nextLineage,
+						expand: canExpand
+					});
 				});
+			}
 
-				if (!isRepeat && !lineageStack.has(pLink.parentId)) {
-					const nextStack = new Set(lineageStack);
-					nextStack.add(pLink.parentId);
-					walkFan(pNode, gen + 1, pSlot, nextStack);
+			if (nextRing.length > 0) {
+				nextRing.sort((a, b) => a.rawStart - b.rawStart);
+				const targetMinSpan = Math.min(sweep * 0.45, minArcPx / midR);
+				const count = nextRing.length;
+				const wrapGap = fullCircle
+					? Math.max(0, nextRing[0]!.rawStart + sweep - nextRing[count - 1]!.rawEnd)
+					: 0;
+
+				for (let i = 0; i < count; i++) {
+					const item = nextRing[i]!;
+					const rawSpan = item.rawEnd - item.rawStart;
+					if (rawSpan >= targetMinSpan) continue;
+
+					let limL: number;
+					let limR: number;
+					if (count === 1) {
+						const sideRoom = Math.max(0, (sweep - rawSpan) / 2);
+						limL = fullCircle ? item.rawStart - sideRoom : startOffset;
+						limR = fullCircle ? item.rawEnd + sideRoom : startOffset + sweep;
+					} else {
+						limL =
+							i === 0
+								? fullCircle
+									? item.rawStart - wrapGap / 2
+									: startOffset
+								: (nextRing[i - 1]!.rawEnd + item.rawStart) / 2;
+						limR =
+							i === count - 1
+								? fullCircle
+									? item.rawEnd + wrapGap / 2
+									: startOffset + sweep
+								: (item.rawEnd + nextRing[i + 1]!.rawStart) / 2;
+					}
+
+					const avail = Math.max(rawSpan, limR - limL);
+					const desired = Math.min(targetMinSpan, avail);
+					if (desired <= rawSpan) continue;
+
+					const rawMid = (item.rawStart + item.rawEnd) / 2;
+					let startAngle = rawMid - desired / 2;
+					let endAngle = rawMid + desired / 2;
+					if (startAngle < limL) {
+						startAngle = limL;
+						endAngle = Math.min(limR, startAngle + desired);
+					} else if (endAngle > limR) {
+						endAngle = limR;
+						startAngle = Math.max(limL, endAngle - desired);
+					}
+					startAngle = Math.max(limL, Math.min(startAngle, item.rawStart));
+					endAngle = Math.min(limR, Math.max(endAngle, item.rawEnd));
+
+					const midAngle = (startAngle + endAngle) / 2;
+					const fan = item.node.fan!;
+					fan.startAngle = startAngle;
+					fan.endAngle = endAngle;
+					fan.midAngle = midAngle;
+					item.node.x = Math.cos(midAngle) * midR;
+					item.node.y = Math.sin(midAngle) * midR;
+					item.node.height = Math.max(20, (endAngle - startAngle) * midR);
 				}
-			});
-		};
+			}
 
-		walkFan(rootNode, 1, 0, new Set([fallbackRootId]));
+			currentRing = nextRing;
+		}
 
 		return {
 			perspective: 'fan',
