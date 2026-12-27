@@ -15,9 +15,13 @@ import {
   parseFuzzyDate as date,
   parseGedcomToArchive,
   projectToPublicBundle,
+  redactPii,
+  redactor,
   resolveLivingStatus,
+  scanner,
   scanTextForPii,
   SchemaDowngradeError,
+  streetAddressPattern,
   validatePublishedBundle,
   verifyReviewedText,
   type PrivatePerson,
@@ -259,6 +263,33 @@ test("street suffixes distinguish capitalized addresses from dates and saints", 
     expect(scanTextForPii(prose).clean).toBeTrue();
   for (const address of ["77 Birch Street", "42B North 3rd Ave.", "123 École RD", "8 St. Louis Way"])
     expect(scanTextForPii(address).findings[0]?.kind).toBe("address");
+});
+
+test("compiled scanner and redactor are reusable and isolated from streetAddressPattern lastIndex", () => {
+  const names = ["Mary Smith", "Zöe (ZZ)"];
+  const scan = scanner(names);
+  const redact = redactor(names);
+  const samples = [
+    "999-00-0001, a@example.invalid, +1 (555) 010-9000, 42 North Birch St., Mary Smith and ZÖE (ZZ)",
+    "Smith, Mary at 77 Birch Street (second call)",
+    "https://example.invalid/photos/Mary%20Smith.jpg",
+  ];
+  // Simulate an external caller mutating the exported global regex's lastIndex.
+  streetAddressPattern.lastIndex = 0;
+  expect(streetAddressPattern.exec("42 North Birch St. extra")).not.toBeNull();
+  expect(streetAddressPattern.lastIndex).toBeGreaterThan(0);
+  try {
+    for (let pass = 0; pass < 3; pass++) {
+      for (const sample of samples) {
+        expect(scan(sample)).toEqual(scanTextForPii(sample, names));
+        expect(redact(sample)).toBe(redactPii(sample, names));
+      }
+    }
+    expect(scan("42 North Birch St.").findings.map((f) => f.kind)).toEqual(["address"]);
+    expect(redact("42 North Birch St.")).toBe("[street address omitted]");
+  } finally {
+    streetAddressPattern.lastIndex = 0;
+  }
 });
 
 test("whitelist projection excludes stale, unreviewed, indirect and nested leaks in both modes", () => {

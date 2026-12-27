@@ -50,8 +50,15 @@ const patterns: [string, RegExp][] = [
     "phone",
     /(?<!\d)(?:\+?1[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?!\d)|\+\d{1,3}(?:[ .()-]*\d){7,14}\b/g,
   ],
-  ["address", streetAddressPattern],
+  ["address", new RegExp(streetAddressPattern.source, streetAddressPattern.flags)],
 ];
+const piiReplacements: Record<string, string> = {
+  ssn: "[redacted-id]",
+  email: "[redacted-contact]",
+  phone: "[redacted-phone]",
+  address: "[street address omitted]",
+  living_name: "[living relative]",
+};
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
 }
@@ -72,25 +79,30 @@ function piiRules(livingNames: string[]) {
         alternatives.push(`${last},\\s*${first}`);
       }
     }
-    rules.push([
-      "living_name",
-      new RegExp("(?<![\\p{L}\\p{N}])(?:" + alternatives.join("|") + ")(?![\\p{L}\\p{N}])", "giu"),
-    ]);
+    if (alternatives.length) {
+      rules.push([
+        "living_name",
+        new RegExp("(?<![\\p{L}\\p{N}])(?:" + alternatives.join("|") + ")(?![\\p{L}\\p{N}])", "giu"),
+      ]);
+    }
   }
   return rules;
 }
 
-export function redactPii(text: string, livingNames: string[]): string {
-  const replacements: Record<string, string> = {
-    ssn: "[redacted-id]",
-    email: "[redacted-contact]",
-    phone: "[redacted-phone]",
-    address: "[street address omitted]",
-    living_name: "[living relative]",
+export function redactor(livingNames: string[]) {
+  const rules = piiRules(livingNames);
+  return (text: string): string => {
+    let out = text.normalize("NFKC");
+    for (const [kind, pattern] of rules) {
+      pattern.lastIndex = 0;
+      out = out.replace(pattern, piiReplacements[kind]!);
+    }
+    return out;
   };
-  let out = text.normalize("NFKC");
-  for (const [kind, pattern] of piiRules(livingNames)) out = out.replace(pattern, replacements[kind]!);
-  return out;
+}
+
+export function redactPii(text: string, livingNames: string[]): string {
+  return redactor(livingNames)(text);
 }
 
 export function scanner(livingNames: string[]) {
@@ -113,9 +125,12 @@ export function scanner(livingNames: string[]) {
     }
     for (const [kind, pattern] of rules) {
       const before = findings.length;
+      pattern.lastIndex = 0;
       for (const match of raw.matchAll(pattern)) findings.push({ kind, match: match[0] });
-      if (normalized !== raw && findings.length === before)
+      if (normalized !== raw && findings.length === before) {
+        pattern.lastIndex = 0;
         for (const match of normalized.matchAll(pattern)) findings.push({ kind, match: match[0] });
+      }
     }
     return { clean: !findings.length, findings };
   };
