@@ -11,7 +11,10 @@
 		MIN_COARSE_NODE_RADIUS,
 		MIN_PRECISE_NODE_RADIUS,
 		SELECTION_COLLAR_GAP,
-		bubbleZoomScale
+		bubbleZoomScale,
+		buildPersonYearSpans,
+		countHiddenUndatedPeople,
+		matchesPersonYearRange
 	} from '$lib/engine';
 	import { archiveStore } from '$lib/stores/archive.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
@@ -46,31 +49,35 @@
 
 	const placesById = $derived(new Map(bundle.places.map((p) => [p.id, p])));
 	const mappedPlaces = $derived(bundle.places.filter((p) => typeof p.lat === 'number').length);
-	const placePersonCounts = $derived.by(() => {
+	const personSpans = $derived(buildPersonYearSpans(bundle));
+	const matchingPeopleIds = $derived.by(() => {
 		const yearRange = archiveStore.yearRange;
 		const branchFilter = archiveStore.branchFilter?.trim().toLowerCase() || null;
 		const epistemicFilter = archiveStore.epistemicFilter;
-		const matchingIds = new Set<string>();
+		const ids = new Set<string>();
 		for (const person of bundle.people) {
-			if (branchFilter && (person.branch ?? '').toLowerCase() !== branchFilter) continue;
+			if (branchFilter && (person.branch ?? '').trim().toLowerCase() !== branchFilter) continue;
 			if (epistemicFilter && person.epistemic !== epistemicFilter) continue;
-			if (yearRange) {
-				const [minY, maxY] = yearRange;
-				const bY = person.birth?.sortYear ?? person.birth?.earliestYear;
-				const dY = person.death?.sortYear ?? person.death?.latestYear;
-				if (bY !== undefined && dY !== undefined) {
-					if (dY < minY || bY > maxY) continue;
-				} else if (bY !== undefined) {
-					if (bY < minY - 90 || bY > maxY) continue;
-				} else if (dY !== undefined) {
-					if (dY < minY || dY > maxY + 90) continue;
-				}
-			}
-			matchingIds.add(person.id);
+			if (yearRange && !matchesPersonYearRange(personSpans.get(person.id), yearRange)) continue;
+			ids.add(person.id);
 		}
+		return ids;
+	});
+	const hiddenUndatedCount = $derived(
+		archiveStore.yearRange
+			? countHiddenUndatedPeople(bundle, {
+					branch: archiveStore.branchFilter,
+					epistemic: archiveStore.epistemicFilter,
+					mappedOnly: true,
+					personSpans
+				})
+			: 0
+	);
+	const placePersonCounts = $derived.by(() => {
+		const yearRange = archiveStore.yearRange;
 		const counts = new Map<string, Set<string>>();
 		const add = (placeId: string | undefined, personId: string) => {
-			if (!placeId || !matchingIds.has(personId)) return;
+			if (!placeId || !matchingPeopleIds.has(personId)) return;
 			let set = counts.get(placeId);
 			if (!set) {
 				set = new Set();
@@ -79,14 +86,27 @@
 			set.add(personId);
 		};
 		for (const person of bundle.people) {
-			add(person.birthPlaceId, person.id);
-			add(person.deathPlaceId, person.id);
-			add(person.burialPlaceId, person.id);
+			if (!matchingPeopleIds.has(person.id)) continue;
+			if (!yearRange) {
+				add(person.birthPlaceId, person.id);
+				add(person.deathPlaceId, person.id);
+				add(person.burialPlaceId, person.id);
+			} else {
+				const [minY, maxY] = yearRange;
+				const bY = person.birth?.sortYear ?? person.birth?.earliestYear;
+				const dY = person.death?.sortYear ?? person.death?.latestYear;
+				if (bY !== undefined && bY <= maxY && (dY ?? bY + 80) >= minY) add(person.birthPlaceId, person.id);
+				if (dY !== undefined && dY >= minY && dY <= maxY) {
+					add(person.deathPlaceId, person.id);
+					add(person.burialPlaceId, person.id);
+				}
+			}
 		}
 		for (const event of bundle.events) {
 			if (!event.placeId) continue;
-			if (yearRange && event.date?.sortYear !== undefined) {
-				if (event.date.sortYear < yearRange[0] || event.date.sortYear > yearRange[1]) continue;
+			if (yearRange) {
+				const evYear = event.date?.sortYear ?? event.date?.earliestYear ?? event.date?.latestYear;
+				if (evYear === undefined || evYear < yearRange[0] || evYear > yearRange[1]) continue;
 			}
 			for (const personId of event.personIds) add(event.placeId, personId);
 		}
@@ -141,19 +161,41 @@
 
 	const placePeople = $derived.by(() => {
 		if (!place) return [];
+		const yearRange = archiveStore.yearRange;
 		const roles = new Map<string, Set<string>>();
 		const add = (personId: string, role: string) => {
+			if (!matchingPeopleIds.has(personId)) return;
 			const set = roles.get(personId);
 			if (set) set.add(role);
 			else roles.set(personId, new Set([role]));
 		};
 		for (const person of bundle.people) {
-			if (person.birthPlaceId === place.id) add(person.id, 'born');
-			if (person.deathPlaceId === place.id) add(person.id, 'died');
-			if (person.burialPlaceId === place.id) add(person.id, 'buried');
+			if (!matchingPeopleIds.has(person.id)) continue;
+			if (!yearRange) {
+				if (person.birthPlaceId === place.id) add(person.id, 'born');
+				if (person.deathPlaceId === place.id) add(person.id, 'died');
+				if (person.burialPlaceId === place.id) add(person.id, 'buried');
+			} else {
+				const [minY, maxY] = yearRange;
+				const bY = person.birth?.sortYear ?? person.birth?.earliestYear;
+				const dY = person.death?.sortYear ?? person.death?.latestYear;
+				if (person.birthPlaceId === place.id && bY !== undefined && bY <= maxY && (dY ?? bY + 80) >= minY) {
+					add(person.id, 'born');
+				}
+				if (person.deathPlaceId === place.id && dY !== undefined && dY >= minY && dY <= maxY) {
+					add(person.id, 'died');
+				}
+				if (person.burialPlaceId === place.id && dY !== undefined && dY >= minY && dY <= maxY) {
+					add(person.id, 'buried');
+				}
+			}
 		}
 		for (const event of bundle.events) {
 			if (event.placeId !== place.id) continue;
+			if (yearRange) {
+				const evYear = event.date?.sortYear ?? event.date?.earliestYear ?? event.date?.latestYear;
+				if (evYear === undefined || evYear < yearRange[0] || evYear > yearRange[1]) continue;
+			}
 			for (const personId of event.personIds) add(personId, 'recorded');
 		}
 		const rows: Array<{ person: PublicPerson; note: string; tier: number; year: number }> = [];
@@ -198,10 +240,22 @@
 		if (end < start) return [];
 		// Decades by default; a very long span widens the bucket instead of adding bars.
 		const width = 10 * Math.ceil(((end - start) / 10 + 1) / MAX_BARS);
+		const branchFilter = archiveStore.branchFilter?.trim().toLowerCase() || null;
+		const epistemicFilter = archiveStore.epistemicFilter;
 		const counts = new Map<number, number>();
 		for (const event of bundle.events) {
 			const year = event.date?.sortYear;
 			if (year === undefined || year < start || year >= end + 10) continue;
+			if (branchFilter || epistemicFilter) {
+				const matchesAny = event.personIds.some((pid) => {
+					const person = personById(pid);
+					if (!person) return false;
+					if (branchFilter && (person.branch ?? '').trim().toLowerCase() !== branchFilter) return false;
+					if (epistemicFilter && person.epistemic !== epistemicFilter) return false;
+					return true;
+				});
+				if (!matchesAny) continue;
+			}
 			const bucket = start + Math.floor((year - start) / width) * width;
 			counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
 		}
@@ -352,8 +406,14 @@
 
 	const notablePlaces = $derived.by<NotablePlace[]>(() => {
 		const groups = new Map<string, NotablePlace>();
+		const branchFilter = archiveStore.branchFilter?.trim().toLowerCase() || null;
+		const epistemicFilter = archiveStore.epistemicFilter;
+		const yearRange = archiveStore.yearRange;
 		const nodes = [...(sig?.byTier.tier1 ?? []), ...(sig?.byTier.tier2 ?? [])];
 		for (const node of nodes) {
+			if (branchFilter && (node.person.branch ?? '').trim().toLowerCase() !== branchFilter) continue;
+			if (epistemicFilter && node.person.epistemic !== epistemicFilter) continue;
+			if (yearRange && !matchesPersonYearRange(personSpans.get(node.person.id), yearRange)) continue;
 			const placeId = node.person.birthPlaceId ?? node.person.deathPlaceId;
 			const where = placeId ? placesById.get(placeId) : undefined;
 			if (!where || typeof where.lat !== 'number' || typeof where.lng !== 'number') continue;
@@ -976,9 +1036,19 @@
 					<span class="kicker">Years</span>
 					<span class="num scrub-range">{range[0]}<span class="dash">—</span>{range[1]}</span>
 					{#if filtered}
-						<button type="button" class="btn btn--sm btn--ghost scrub-reset" onclick={resetYears}>
-							All years
-						</button>
+						<span class="scrub-actions">
+							{#if hiddenUndatedCount > 0}
+								<span
+									class="scrub-undated num"
+									title="{fmtInt(hiddenUndatedCount)} {hiddenUndatedCount === 1 ? 'person' : 'people'} with no recorded dates hidden while filtering by year"
+								>
+									{fmtInt(hiddenUndatedCount)} undated hidden
+								</span>
+							{/if}
+							<button type="button" class="btn btn--sm btn--ghost scrub-reset" onclick={resetYears}>
+								All years
+							</button>
+						</span>
 					{:else}
 						<span class="scrub-note">{fmtInt(bundle.stats.eventCount)} events · drag to filter, or play</span>
 					{/if}
@@ -1560,8 +1630,18 @@
 		font-size: 11.5px;
 		color: var(--ink-3);
 	}
-	.scrub-reset {
+	.scrub-actions {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
 		margin-left: auto;
+	}
+	.scrub-undated {
+		font-size: 11px;
+		color: var(--ink-3);
+		white-space: nowrap;
+	}
+	.scrub-reset {
 		margin-right: -9px;
 	}
 	.scrub-body {
@@ -1897,8 +1977,15 @@
 			width: calc(100% - 16px);
 			padding: 8px 12px 6px 8px;
 		}
+		.scrub-head {
+			flex-wrap: wrap;
+			gap: 4px 10px;
+		}
 		.scrub-note {
 			display: none;
+		}
+		.scrub-undated {
+			font-size: 10px;
 		}
 		.scrub-input::-webkit-slider-thumb {
 			width: 24px;

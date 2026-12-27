@@ -15,6 +15,7 @@ import type {
 	SourceRecord,
 	SourceTier
 } from '@found/core/schema';
+import { buildPersonYearSpans, matchesPersonYearRange } from './person-spans';
 
 export interface OverviewMetrics {
 	title: string;
@@ -463,10 +464,14 @@ export function computeTimelineBuckets(
 	const filtered = items.filter((item) => {
 		if (kindSet && !kindSet.has(item.kind)) return false;
 		if (filter.epistemic && item.epistemic !== filter.epistemic) return false;
-		if (branchLower && !item.people.some((p) => (p.branch ?? '').toLowerCase() === branchLower)) {
+		if (
+			branchLower &&
+			!item.people.some((p) => (p.branch ?? '').trim().toLowerCase() === branchLower)
+		) {
 			return false;
 		}
-		if (filter.yearRange && item.year !== undefined) {
+		if (filter.yearRange) {
+			if (item.year === undefined) return false;
 			if (item.year < filter.yearRange[0] || item.year > filter.yearRange[1]) return false;
 		}
 		if (searchLower) {
@@ -534,10 +539,17 @@ export function computeTimelineBuckets(
 
 export function computeRankedCorridors(
 	bundle: PublishedBundle,
-	filter: { yearRange?: [number, number] | null; branch?: string | null } = {}
+	filter: {
+		yearRange?: [number, number] | null;
+		branch?: string | null;
+		epistemic?: EpistemicGrade | null;
+	} = {}
 ): RankedCorridor[] {
 	const { peopleById } = indexBundle(bundle);
 	const branchLower = filter.branch?.trim().toLowerCase() || null;
+	const epistemicFilter = filter.epistemic ?? null;
+	const personSpans = filter.yearRange ? buildPersonYearSpans(bundle) : null;
+	const hasFilters = Boolean(branchLower || epistemicFilter || filter.yearRange);
 
 	const ranked: RankedCorridor[] = [];
 
@@ -545,12 +557,15 @@ export function computeRankedCorridors(
 		const people = corridor.personIds
 			.map((id) => peopleById.get(id))
 			.filter((p): p is PublicPerson => Boolean(p))
-			.filter((p) => !branchLower || (p.branch ?? '').toLowerCase() === branchLower);
+			.filter((p) => !branchLower || (p.branch ?? '').trim().toLowerCase() === branchLower)
+			.filter((p) => !epistemicFilter || p.epistemic === epistemicFilter)
+			.filter((p) => !filter.yearRange || matchesPersonYearRange(personSpans?.get(p.id), filter.yearRange));
 
-		if (branchLower && people.length === 0) continue;
+		if (hasFilters && people.length === 0) continue;
 
 		if (filter.yearRange) {
 			const [minY, maxY] = filter.yearRange;
+			if (corridor.earliestYear === undefined && corridor.latestYear === undefined) continue;
 			if (corridor.latestYear !== undefined && corridor.latestYear < minY) continue;
 			if (corridor.earliestYear !== undefined && corridor.earliestYear > maxY) continue;
 		}
@@ -568,7 +583,7 @@ export function computeRankedCorridors(
 
 		ranked.push({
 			...corridor,
-			count: branchLower ? people.length : corridor.count,
+			count: hasFilters ? people.length : corridor.count,
 			distanceKm: haversineKm(corridor.fromCoords, corridor.toCoords),
 			isTransatlantic,
 			spanLabel,
@@ -674,7 +689,7 @@ export function computeMysteriesView(
 	const enriched: EnrichedMystery[] = bundle.mysteries
 		.filter((m) => {
 			if (filter.priority && m.priority !== filter.priority) return false;
-			if (branchLower && (m.branch ?? '').toLowerCase() !== branchLower) return false;
+			if (branchLower && (m.branch ?? '').trim().toLowerCase() !== branchLower) return false;
 			return true;
 		})
 		.map((m) => {
@@ -777,27 +792,18 @@ export function computeLedgerRows(
 	const { placesById } = indexBundle(bundle);
 	const searchLower = options.search?.trim().toLowerCase() || null;
 	const branchLower = options.branch?.trim().toLowerCase() || null;
+	const personSpans = options.yearRange ? buildPersonYearSpans(bundle) : null;
 
 	const rows: LedgerRow[] = [];
 
 	for (const p of bundle.people) {
-		if (branchLower && (p.branch ?? '').toLowerCase() !== branchLower) continue;
+		if (branchLower && (p.branch ?? '').trim().toLowerCase() !== branchLower) continue;
 		if (options.epistemic && p.epistemic !== options.epistemic) continue;
 		if (options.status && p.researchStatus !== options.status) continue;
+		if (options.yearRange && !matchesPersonYearRange(personSpans?.get(p.id), options.yearRange)) continue;
 
 		const birthYear = p.birth?.sortYear ?? p.birth?.earliestYear;
 		const deathYear = p.death?.sortYear ?? p.death?.latestYear;
-
-		if (options.yearRange) {
-			const [minY, maxY] = options.yearRange;
-			if (birthYear !== undefined && deathYear !== undefined) {
-				if (deathYear < minY || birthYear > maxY) continue;
-			} else if (birthYear !== undefined && (birthYear < minY - 90 || birthYear > maxY)) {
-				continue;
-			} else if (deathYear !== undefined && (deathYear < minY || deathYear > maxY + 90)) {
-				continue;
-			}
-		}
 
 		const birthPlaceName = p.birthPlaceId ? (placesById.get(p.birthPlaceId)?.canonicalName ?? '') : '';
 		const deathPlaceName = p.deathPlaceId ? (placesById.get(p.deathPlaceId)?.canonicalName ?? '') : '';
