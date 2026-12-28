@@ -11,6 +11,8 @@ export interface LightboxState {
 export interface IntakeContext {
 	personId?: string;
 	mysteryId?: string;
+	relationKind?: 'parent' | 'spouse' | 'sibling' | 'child' | 'other';
+	suggestedRole?: 'father' | 'mother' | 'parent';
 }
 
 export interface Toast {

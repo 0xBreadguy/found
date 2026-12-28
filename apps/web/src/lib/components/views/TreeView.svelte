@@ -33,6 +33,7 @@
 		type Tier
 	} from '$lib/ui/format';
 	import { confFor, personById, tierFor } from '$lib/ui/research';
+	import { getMissingParentSlot, type MissingParentSlot } from '$lib/ui/missing-parents';
 	import { fadeIn, fadeOut, popIn, popOut, sheetIn, sheetOut } from '$lib/ui/motion';
 
 	const MODES: Array<{ id: TreePerspective; label: string; short: string; icon: IconName }> = [
@@ -122,6 +123,8 @@
 		stepWithheld: boolean;
 		/** Ancestors hidden beyond this node (0 when its parents are drawn). */
 		beyond: number;
+		/** Subtle tappable missing-parent affordance for recent generations. */
+		missingParent: MissingParentSlot | null;
 	}
 
 	const STEP_WORD = { parent: 'parent', child: 'child', spouse: 'spouse' } as const;
@@ -157,6 +160,8 @@
 		return seen.size;
 	}
 
+	const peopleById = $derived(new Map(bundle.people.map((p) => [p.id, p])));
+
 	const vnodes = $derived.by<VNode[]>(() => {
 		const steps = layout.relationshipPath?.steps ?? [];
 		return layout.nodes.map((node, index) => {
@@ -178,6 +183,14 @@
 				node.parentOccurrenceIds.length === 0 &&
 				!node.isRepeatOccurrence &&
 				mode !== 'descendant';
+			const beyond = atEdge ? ancestorCount(person.id) : 0;
+			const missingParent = getMissingParentSlot({
+				mode,
+				node,
+				beyondCount: beyond,
+				knownParentIds: parentsOf.get(person.id) ?? [],
+				peopleById
+			});
 			return {
 				node,
 				id: node.occurrenceId,
@@ -193,7 +206,8 @@
 				step: step ? STEP_WORD[step.direction] : '',
 				stepGrade: stepWithheld ? undefined : step?.epistemic,
 				stepWithheld,
-				beyond: atEdge ? ancestorCount(person.id) : 0
+				beyond,
+				missingParent
 			};
 		});
 	});
@@ -1455,6 +1469,24 @@
 							>
 								+{v.beyond}<Icon name={vertical ? 'chevron-up' : 'chevron-right'} size={11} />
 							</button>
+						{:else if v.missingParent}
+							<button
+								type="button"
+								class={['n-missing', v.missingParent.hasOneParent && 'n-missing--single']}
+								data-no-pan
+								title="Know {v.name}’s {v.missingParent.roleLabel}? Suggest a relative"
+								aria-label="Suggest {v.missingParent.roleLabel} for {v.name}"
+								onclick={(e) => {
+									e.stopPropagation();
+									ui.openIntake('suggest-node', {
+										personId: v.node.personId,
+										relationKind: 'parent',
+										suggestedRole: v.missingParent!.role
+									});
+								}}
+							>
+								<Icon name="plus" size={10} /><span>{v.missingParent.chipLabel}</span>
+							</button>
 						{/if}
 						{#if v.node.side !== 'root'}
 							<button
@@ -2110,6 +2142,56 @@
 		display: none;
 	}
 	.world[data-zoom='compact'] .n-beyond {
+		scale: calc(1 / var(--k));
+		transform-origin: left center;
+	}
+	.n-missing {
+		position: absolute;
+		left: calc(100% + 8px);
+		top: 50%;
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		height: 22px;
+		padding: 0 7px 0 5px;
+		border: 1px dashed var(--line-strong);
+		border-radius: 11px;
+		background: color-mix(in oklch, var(--paper) 88%, transparent);
+		font-size: 10px;
+		font-weight: 500;
+		color: var(--ink-3);
+		white-space: nowrap;
+		opacity: 0.78;
+		translate: 0 -50%;
+		transition:
+			opacity 150ms ease-out,
+			scale 150ms ease-out,
+			border-color 150ms ease-out,
+			color 150ms ease-out;
+	}
+	.n-missing--single {
+		top: auto;
+		bottom: 6px;
+		translate: 0 0;
+	}
+	.n-missing:not(:disabled):active {
+		scale: 0.96;
+	}
+	.world[data-vertical] .n-missing {
+		left: 50%;
+		top: auto;
+		bottom: calc(100% + 8px);
+		translate: -50% 0;
+	}
+	.world[data-vertical] .n-missing--single {
+		left: auto;
+		right: 6px;
+		translate: 0 0;
+	}
+	.world[data-zoom='galaxy'] .n-missing {
+		display: none;
+	}
+	.world[data-zoom='compact'] .n-missing {
 		scale: calc(1 / var(--k));
 		transform-origin: left center;
 	}
@@ -2956,7 +3038,9 @@
 			opacity: 1;
 			pointer-events: auto;
 		}
-		.n-beyond:hover {
+		.n-beyond:hover,
+		.n-missing:hover {
+			opacity: 1;
 			border-color: var(--accent);
 			color: var(--accent);
 		}
