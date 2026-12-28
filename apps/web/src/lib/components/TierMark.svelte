@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { TIER_META, type Tier } from '$lib/ui/format';
+	import type { Tier } from '$lib/ui/format';
+	import { tTier } from '$lib/i18n/i18n.svelte';
 
 	interface Props {
 		tier: Tier;
@@ -10,7 +11,7 @@
 	}
 
 	let { tier, size = 11, label = false, class: className = '' }: Props = $props();
-	const meta = $derived(TIER_META[tier]);
+	const meta = $derived(tTier(tier));
 </script>
 
 <span class="tier tier--{tier} {className}" title="Tier {meta.numeral} · {meta.label}">

@@ -5,6 +5,7 @@
 	import TierMark from '../TierMark.svelte';
 	import { computeTimelineBuckets, type TimelineItem } from '$lib/engine';
 	import { archiveStore } from '$lib/stores/archive.svelte';
+	import { t, tEvent, tGradeShort } from '$lib/i18n/i18n.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
 	import {
 		EVENT_KINDS,
@@ -137,7 +138,7 @@
 		<div class="facets">
 			{#each kindCounts as k (k.kind)}
 				<button type="button" class="chip" aria-pressed={kinds.includes(k.kind)} onclick={() => toggleKind(k.kind)}>
-					{EVENT_LABEL[k.kind]} <span class="num">{fmtInt(k.count)}</span>
+					{tEvent(k.kind)} <span class="num">{fmtInt(k.count)}</span>
 				</button>
 			{/each}
 			{#if hasFilters}
@@ -149,7 +150,7 @@
 						archiveStore.clearFilters();
 					}}
 				>
-					<Icon name="close" size={12} /> Clear filters
+					<Icon name="close" size={12} /> {t('common.clearFilters')}
 				</button>
 			{/if}
 		</div>
@@ -204,7 +205,7 @@
 										onclick={() => lead && ui.openPerson(lead.id, { expand: true })}
 									>
 										<span class="num r-year" title={item.dateRaw}>{item.year ?? '—'}</span>
-										<span class="r-kind" data-kind={item.kind}>{EVENT_LABEL[item.kind]}</span>
+										<span class="r-kind" data-kind={item.kind}>{tEvent(item.kind)}</span>
 										<span class="r-who">
 											{#if tier}<TierMark {tier} size={9} />{/if}
 											<span class={['truncate', tier === 1 && 'serif marquee']}>{describe(item)}</span>
@@ -214,7 +215,7 @@
 										</span>
 										<span class="r-conf">
 											{#if lead}<ConfidenceMeter conf={confFor(lead)} variant="bars" size="sm" />{/if}
-											<span class="r-grade">{GRADE_SHORT[item.epistemic]}</span>
+											<span class="r-grade">{tGradeShort(item.epistemic)}</span>
 										</span>
 									</button>
 								</li>

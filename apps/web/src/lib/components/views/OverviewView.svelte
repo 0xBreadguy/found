@@ -5,6 +5,7 @@
 	import Portrait from '../Portrait.svelte';
 	import TierMark from '../TierMark.svelte';
 	import { archiveStore, type ActiveView } from '$lib/stores/archive.svelte';
+	import { t, tGrade, tGradeNote, tTier } from '$lib/i18n/i18n.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
 	import {
 		GRADE_LABEL,
@@ -63,12 +64,12 @@
 
 	const figures = $derived<Array<{ value: string; label: string; view?: ActiveView }>>(
 		[
-			{ value: fmtInt(ov.totalPeople), label: 'people', view: 'ledger' as const },
-			{ value: String(ov.maxGeneration), label: 'generations', view: 'tree' as const },
-			{ value: String(countries), label: 'countries', view: 'map' as const },
-			{ value: fmtInt(ov.sourceCount), label: 'sources' },
-			{ value: fmtInt(ov.mediaCount), label: 'records', view: 'evidence' as const },
-			{ value: fmtInt(ov.mysteryCount), label: 'mysteries', view: 'mysteries' as const }
+			{ value: fmtInt(ov.totalPeople), label: t('overview.people'), view: 'ledger' as const },
+			{ value: String(ov.maxGeneration), label: t('overview.generations'), view: 'tree' as const },
+			{ value: String(countries), label: t('overview.countries'), view: 'map' as const },
+			{ value: fmtInt(ov.sourceCount), label: t('overview.sources') },
+			{ value: fmtInt(ov.mediaCount), label: t('overview.records'), view: 'evidence' as const },
+			{ value: fmtInt(ov.mysteryCount), label: t('overview.mysteries'), view: 'mysteries' as const }
 		].filter((figure) => figure.value !== '0')
 	);
 
@@ -135,11 +136,11 @@
 				</p>
 				<div class="cta stage-in" style:--stage="2">
 					<button type="button" class="btn btn--primary btn--lg" onclick={() => ui.go('tree')}>
-						Explore the tree
+						{t('overview.exploreTree')}
 					</button>
 					{#if archiveStore.sourceKind !== 'local-file'}
 						<button type="button" class="btn btn--lg" onclick={() => ui.openIntake('submit-document')}>
-							Contribute a document
+							{t('overview.contributeDocument')}
 						</button>
 					{/if}
 				</div>
@@ -160,12 +161,12 @@
 		<section class="band">
 			<div class="col">
 				<header class="head">
-					<h2>Evidence</h2>
+					<h2>{t('overview.evidence')}</h2>
 					<p class="head-note">
 						{#if ov.byEpistemic.length === 0 && ov.livingRedactedCount > 0}
-							All {fmtInt(ov.livingRedactedCount)} records protected
+							{t('overview.allProtected', { count: fmtInt(ov.livingRedactedCount) })}
 						{:else}
-							<span class="num">{Math.round(ov.verifiedRatio * 100)}%</span> verified or documented
+							<span class="num">{Math.round(ov.verifiedRatio * 100)}%</span> {t('overview.verifiedOrDocumented')}
 						{/if}
 					</p>
 				</header>
@@ -177,8 +178,8 @@
 								type="button"
 								data-grade={row.grade}
 								style:flex-grow={row.count}
-								title="{GRADE_LABEL[row.grade]} · {fmtInt(row.count)}"
-								aria-label="{GRADE_LABEL[row.grade]}: {fmtInt(row.count)} people. Show them in the ledger"
+								title="{tGrade(row.grade)} · {fmtInt(row.count)}"
+								aria-label="{tGrade(row.grade)}: {fmtInt(row.count)}"
 								onclick={() => filterByGrade(row.grade)}
 							></button>
 						{/each}
@@ -186,10 +187,10 @@
 					<ul class="grades">
 						{#each ov.byEpistemic as row (row.grade)}
 							<li>
-								<button type="button" class="grade" title={GRADE_NOTE[row.grade]} onclick={() => filterByGrade(row.grade)}>
+								<button type="button" class="grade" title={tGradeNote(row.grade)} onclick={() => filterByGrade(row.grade)}>
 									<span class="swatch" data-grade={row.grade}></span>
-									<span class="grade-name">{GRADE_LABEL[row.grade]}</span>
-									<span class="grade-note truncate">{GRADE_NOTE[row.grade]}</span>
+									<span class="grade-name">{tGrade(row.grade)}</span>
+									<span class="grade-note truncate">{tGradeNote(row.grade)}</span>
 									<span class="num grade-n">{fmtInt(row.count)}</span>
 									<span class="num grade-pct">{Math.round((row.count / gradeTotal) * 100)}%</span>
 								</button>
@@ -220,26 +221,27 @@
 			{#if hasSignificance}
 				<div class="col">
 					<header class="head">
-						<h2>Significance</h2>
+						<h2>{t('overview.significance')}</h2>
 						<!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role -->
-						<div class="tiers" role="tablist" aria-label="Significance tier" tabindex="-1" onkeydown={onTierKey}>
-							{#each TIERS as t (t)}
-								{#if tierNodes[t].length > 0}
+						<div class="tiers" role="tablist" aria-label={t('overview.significance')} tabindex="-1" onkeydown={onTierKey}>
+							{#each TIERS as tierIdx (tierIdx)}
+								{#if tierNodes[tierIdx].length > 0}
+									{const tm = $derived(tTier(tierIdx))}
 									<button
 										type="button"
 										role="tab"
-										id="tier-tab-{t}"
-										data-tier={t}
-										aria-selected={tier === t}
+										id="tier-tab-{tierIdx}"
+										data-tier={tierIdx}
+										aria-selected={tier === tierIdx}
 										aria-controls="tier-panel"
-										tabindex={tier === t ? 0 : -1}
-										title="{TIER_META[t].plural}: {TIER_META[t].note}"
-										aria-label="Tier {TIER_META[t].numeral}, {TIER_META[t].plural}: {tierNodes[t].length}"
-										onclick={() => (pickedTier = t)}
+										tabindex={tier === tierIdx ? 0 : -1}
+										title="{tm.plural}: {tm.note}"
+										aria-label="Tier {tm.numeral}, {tm.plural}: {tierNodes[tierIdx].length}"
+										onclick={() => (pickedTier = tierIdx)}
 									>
-										<TierMark tier={t} size={9} />
-										<span class="tier-name">{TIER_TAB[t]}</span>
-										<span class="num">{fmtInt(tierNodes[t].length)}</span>
+										<TierMark tier={tierIdx} size={9} />
+										<span class="tier-name">{tm.tab}</span>
+										<span class="num">{fmtInt(tierNodes[tierIdx].length)}</span>
 									</button>
 								{/if}
 							{/each}

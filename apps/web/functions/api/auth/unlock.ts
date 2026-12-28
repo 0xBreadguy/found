@@ -8,7 +8,7 @@ import {
   safeNextPath,
   sessionCookie,
 } from "../../lib/auth";
-import { renderGatePage } from "../../lib/gate-page";
+import { detectGateLocale, renderGatePage } from "../../lib/gate-page";
 import { apiError, isCrossOrigin, json, methodNotAllowed, readBodyCapped, redirect } from "../../lib/http";
 import type { PagesContext } from "../../types";
 
@@ -48,9 +48,11 @@ export async function onRequest({ request, env }: PagesContext): Promise<Respons
     }
   }
 
+  const lang = detectGateLocale(request);
+
   if (isMisconfigured(env)) {
     return isForm
-      ? renderGatePage({ notice: "misconfigured" })
+      ? renderGatePage({ notice: "misconfigured", lang })
       : apiError(503, "misconfigured", MISCONFIGURED_MESSAGE);
   }
   if (!isAuthRequired(env)) {
@@ -60,12 +62,12 @@ export async function onRequest({ request, env }: PagesContext): Promise<Respons
   if (!attempt.ok && attempt.retryAfterSeconds !== null) {
     const headers = { "Retry-After": String(attempt.retryAfterSeconds) };
     return isForm
-      ? renderGatePage({ next, notice: "rate_limited", status: 429, headers })
+      ? renderGatePage({ next, notice: "rate_limited", status: 429, headers, lang })
       : apiError(429, "rate_limited", "Too many attempts. Wait a few minutes, then try again.", headers);
   }
   if (!attempt.ok) {
     return isForm
-      ? renderGatePage({ next, notice: "invalid_passcode" })
+      ? renderGatePage({ next, notice: "invalid_passcode", lang })
       : apiError(401, "invalid_passcode", "That passcode didn’t match.");
   }
 

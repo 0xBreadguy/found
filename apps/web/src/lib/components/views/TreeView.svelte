@@ -15,6 +15,7 @@
 		type TreePerspective
 	} from '$lib/engine';
 	import { archiveStore } from '$lib/stores/archive.svelte';
+	import { t, tGrade, tKinship, type MessageKey } from '$lib/i18n/i18n.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
 	import {
 		GRADE_LABEL,
@@ -35,12 +36,17 @@
 	import { confFor, personById, tierFor } from '$lib/ui/research';
 	import { fadeIn, fadeOut, popIn, popOut, sheetIn, sheetOut } from '$lib/ui/motion';
 
-	const MODES: Array<{ id: TreePerspective; label: string; short: string; icon: IconName }> = [
-		{ id: 'hourglass', label: 'Hourglass', short: 'Hourglass', icon: 'hourglass' },
-		{ id: 'pedigree', label: 'Pedigree', short: 'Pedigree', icon: 'tree' },
-		{ id: 'descendant', label: 'Descendant', short: 'Descend.', icon: 'users' },
-		{ id: 'fan', label: 'Fan chart', short: 'Fan', icon: 'fan' },
-		{ id: 'path', label: 'Relationship path', short: 'Path', icon: 'route' }
+	const MODES: Array<{
+		id: TreePerspective;
+		labelKey: MessageKey;
+		shortKey: MessageKey;
+		icon: IconName;
+	}> = [
+		{ id: 'hourglass', labelKey: 'tree.mode.hourglass', shortKey: 'tree.mode.hourglass', icon: 'hourglass' },
+		{ id: 'pedigree', labelKey: 'tree.mode.pedigree', shortKey: 'tree.mode.pedigree', icon: 'tree' },
+		{ id: 'descendant', labelKey: 'tree.mode.descendant', shortKey: 'tree.mode.descendantShort', icon: 'users' },
+		{ id: 'fan', labelKey: 'tree.mode.fan', shortKey: 'tree.mode.fanShort', icon: 'fan' },
+		{ id: 'path', labelKey: 'tree.mode.path', shortKey: 'tree.mode.pathShort', icon: 'route' }
 	];
 
 	type Cam = { x: number; y: number; k: number };
@@ -1043,10 +1049,10 @@
 	<div class="toolbar">
 		<div class="seg modes" role="group" aria-label="Tree perspective">
 			{#each MODES as m (m.id)}
-				<button type="button" aria-pressed={mode === m.id} onclick={() => setMode(m.id)} title={m.label}>
+				<button type="button" aria-pressed={mode === m.id} onclick={() => setMode(m.id)} title={t(m.labelKey)}>
 					<Icon name={m.icon} size={14} />
-					<span class="mode-full">{m.label}</span>
-					<span class="mode-short">{m.short}</span>
+					<span class="mode-full">{t(m.labelKey)}</span>
+					<span class="mode-short">{t(m.shortKey)}</span>
 				</button>
 			{/each}
 		</div>
@@ -1119,7 +1125,7 @@
 				onclick={() => (notablesOpen = !notablesOpen)}
 			>
 				<TierMark tier={1} size={10} />
-				Notables
+				{t('tree.notables')}
 			</button>
 		</div>
 
@@ -1386,7 +1392,7 @@
 								<span class="n-bars" aria-hidden="true">
 									{#each [1, 2, 3, 4, 5] as n (n)}<i class={[n <= v.conf.bars && 'on']}></i>{/each}
 								</span>
-								<span class="n-grade">{v.conf.tierLabel}</span>
+								<span class="n-grade">{tGrade(v.conf.epistemic)}</span>
 								{#if v.node.isRepeatOccurrence}
 									<span class="n-repeat" title="Appears earlier in this view (pedigree collapse)">
 										<Icon name="repeat" size={11} /> repeat
@@ -1460,12 +1466,12 @@
 		<!-- Relationship path banner -->
 		{#if isPath && layout.relationshipPath}
 			<div class="path-banner float" data-no-pan>
-				<span class="kicker">Relationship</span>
+				<span class="kicker">{t('tree.relationship')}</span>
 				{#if layout.relationshipPath.found}
-					<span class="path-label serif">{layout.relationshipPath.label}</span>
-					<span class="num path-steps">{layout.relationshipPath.steps.length} steps</span>
+					<span class="path-label serif">{tKinship(layout.relationshipPath.label)}</span>
+					<span class="num path-steps">{t('tree.steps', { count: layout.relationshipPath.steps.length })}</span>
 				{:else}
-					<span class="path-label serif">No recorded connection</span>
+					<span class="path-label serif">{t('tree.noConnection')}</span>
 				{/if}
 				<span class="path-ends">
 					<span class="truncate">{rootPerson ? personDisplayName(rootPerson) : ''}</span>
