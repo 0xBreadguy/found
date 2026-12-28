@@ -22,7 +22,8 @@
 	type Kind = (typeof KINDS)[number]['id'];
 
 	let personIds = $state<string[]>(ui.intake.personId ? [ui.intake.personId] : []);
-	let relationKind = $state<Kind>('parent');
+	let relationKind = $state<Kind>(ui.intake.relationKind ?? 'parent');
+	const suggestedRole = ui.intake.suggestedRole;
 	let proposedName = $state('');
 	let birthDate = $state('');
 	let birthPlace = $state('');
@@ -97,7 +98,13 @@
 
 			<div class="field">
 				<span class="label">
-					The missing person is {anchor ? `${cleanName(anchor.displayName)}’s` : 'their'}…
+					{#if relationKind === 'parent' && suggestedRole === 'mother'}
+						The missing mother of {anchor ? cleanName(anchor.displayName) : 'this person'}
+					{:else if relationKind === 'parent' && suggestedRole === 'father'}
+						The missing father of {anchor ? cleanName(anchor.displayName) : 'this person'}
+					{:else}
+						The missing person is {anchor ? `${cleanName(anchor.displayName)}’s` : 'their'}…
+					{/if}
 				</span>
 				<div class="seg kinds" role="group" aria-label="Relationship">
 					{#each KINDS as k (k.id)}
@@ -114,7 +121,11 @@
 					id="s-name"
 					class="input"
 					data-autofocus
-					placeholder="As fully as you know it, with maiden name"
+					placeholder={relationKind === 'parent' && suggestedRole === 'mother'
+						? 'Mother’s full name (including maiden name)'
+						: relationKind === 'parent' && suggestedRole === 'father'
+							? 'Father’s full name'
+							: 'As fully as you know it, with maiden name'}
 					bind:value={proposedName}
 					aria-invalid={tried && !proposedName.trim()}
 					required
