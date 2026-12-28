@@ -6,4 +6,5 @@ export * from './map-scale';
 export * from './worker-loader';
 export * from './intake-client';
 export * from './dataset-views';
+export * from './person-spans';
 export * from './debug-hook';

@@ -11,6 +11,7 @@ import type {
 	Place,
 	PublishedBundle
 } from '@found/core/schema';
+import { buildPersonYearSpans, matchesPersonYearRange } from './person-spans';
 import {
 	MIN_COARSE_CORE_RADIUS,
 	MIN_COARSE_NODE_RADIUS,
@@ -671,25 +672,14 @@ function buildFilteredMapGeoJson(
 	const selectedPlaceId = filters.selectedPlaceId ?? null;
 	const selectedCorridorId = filters.selectedCorridorId ?? null;
 
+	const personSpans = yearRange ? buildPersonYearSpans(bundle) : null;
+
 	// Filter matching people first
 	const matchingPeople = new Map<string, EpistemicGrade>();
 	for (const person of bundle.people) {
-		if (branchFilter && (person.branch ?? '').toLowerCase() !== branchFilter) continue;
+		if (branchFilter && (person.branch ?? '').trim().toLowerCase() !== branchFilter) continue;
 		if (epistemicFilter && person.epistemic !== epistemicFilter) continue;
-
-		if (yearRange) {
-			const [minY, maxY] = yearRange;
-			const bY = person.birth?.sortYear ?? person.birth?.earliestYear;
-			const dY = person.death?.sortYear ?? person.death?.latestYear;
-			if (bY !== undefined && dY !== undefined) {
-				if (dY < minY || bY > maxY) continue;
-			} else if (bY !== undefined) {
-				if (bY < minY - 90 || bY > maxY) continue;
-			} else if (dY !== undefined) {
-				if (dY < minY || dY > maxY + 90) continue;
-			}
-		}
-
+		if (yearRange && !matchesPersonYearRange(personSpans?.get(person.id), yearRange)) continue;
 		matchingPeople.set(person.id, person.epistemic);
 	}
 
@@ -717,8 +707,9 @@ function buildFilteredMapGeoJson(
 	// Record event-level epistemic grades first (preferred over person-level fallback)
 	for (const ev of bundle.events) {
 		if (!ev.placeId) continue;
-		if (yearRange && ev.date?.sortYear !== undefined) {
-			if (ev.date.sortYear < yearRange[0] || ev.date.sortYear > yearRange[1]) continue;
+		if (yearRange) {
+			const evYear = ev.date?.sortYear ?? ev.date?.earliestYear ?? ev.date?.latestYear;
+			if (evYear === undefined || evYear < yearRange[0] || evYear > yearRange[1]) continue;
 		}
 		let matchedAny = false;
 		for (const pid of ev.personIds) {
@@ -745,7 +736,21 @@ function buildFilteredMapGeoJson(
 	for (const person of bundle.people) {
 		if (!matchingPeople.has(person.id)) continue;
 		const personGrade = person.epistemic;
-		for (const pid of [person.birthPlaceId, person.deathPlaceId, person.burialPlaceId]) {
+		const placeIds: Array<string | undefined> = [];
+		if (!yearRange) {
+			placeIds.push(person.birthPlaceId, person.deathPlaceId, person.burialPlaceId);
+		} else {
+			const [minY, maxY] = yearRange;
+			const bY = person.birth?.sortYear ?? person.birth?.earliestYear;
+			const dY = person.death?.sortYear ?? person.death?.latestYear;
+			if (bY !== undefined && bY <= maxY && (dY ?? bY + 80) >= minY) {
+				placeIds.push(person.birthPlaceId);
+			}
+			if (dY !== undefined && dY >= minY && dY <= maxY) {
+				placeIds.push(person.deathPlaceId, person.burialPlaceId);
+			}
+		}
+		for (const pid of placeIds) {
 			if (!pid) continue;
 			recordPersonAtPlace(pid, person.id);
 			if (!placePersonEventCoverage.get(pid)?.has(person.id)) {
@@ -849,6 +854,7 @@ function buildFilteredMapGeoJson(
 
 		if (yearRange) {
 			const [minY, maxY] = yearRange;
+			if (corridor.earliestYear === undefined && corridor.latestYear === undefined) continue;
 			if (corridor.latestYear !== undefined && corridor.latestYear < minY) continue;
 			if (corridor.earliestYear !== undefined && corridor.earliestYear > maxY) continue;
 		}

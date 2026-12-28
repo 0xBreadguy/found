@@ -233,7 +233,8 @@ export class ArchiveStore {
 		this.bundle
 			? computeRankedCorridors(this.bundle, {
 					yearRange: this.yearRange,
-					branch: this.branchFilter
+					branch: this.branchFilter,
+					epistemic: this.epistemicFilter
 				})
 			: []
 	);
