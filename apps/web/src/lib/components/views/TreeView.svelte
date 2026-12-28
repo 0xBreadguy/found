@@ -62,12 +62,21 @@
 	let picker = $state<null | 'root' | 'target'>(null);
 
 	const STORE_DEPTH = 8;
+	const FAN_CORE_DEPTH = 7;
 	/** Window chosen for "Auto": the deepest pedigree that still fits legibly. */
 	let autoDepth = $state(4);
 	let autoResolved = $state(false);
 
 	const rectMode = $derived(archiveStore.treeMode !== 'fan' && archiveStore.treeMode !== 'path');
-	const effectiveDepth = $derived(depth === 'auto' ? (rectMode ? autoDepth : STORE_DEPTH) : depth);
+	const effectiveDepth = $derived(
+		depth === 'auto'
+			? rectMode
+				? autoDepth
+				: archiveStore.treeMode === 'fan'
+					? Math.max(STORE_DEPTH, deepest)
+					: STORE_DEPTH
+			: depth
+	);
 
 	function layoutAt(generations: number): TreeLayoutResult {
 		return computeTreeLayout(bundle, {
@@ -547,7 +556,7 @@
 	// --- Camera ---
 
 	const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-	const MIN_K = 0.03;
+	const MIN_K = 0.005;
 	const MAX_K = 2.2;
 	let animFrame = 0;
 	/** False until the reader pans or zooms; then the camera is theirs. */
@@ -607,18 +616,40 @@
 		};
 	}
 
+	function fanCoreCamera(): Cam {
+		const rootR = layout.nodes[0]?.fan?.outerRadius ?? 68;
+		const ring1 = layout.nodes.find((n) => n.generation === 1 && n.fan)?.fan;
+		const ringWidth = ring1 ? ring1.outerRadius - ring1.innerRadius : 78;
+		const coreGens = Math.min(Math.max(layout.maxGenerationUp, 1), FAN_CORE_DEPTH);
+		const coreRadius = rootR + coreGens * ringWidth;
+		const availW = Math.max(120, stageW - leftInset - rightInset);
+		const availH = Math.max(120, stageH - PAD_TOP - PAD_BOTTOM);
+		const diameter = Math.max(1, coreRadius * 2);
+		const k = clamp(Math.min(availW / diameter, availH / diameter), MIN_K, 1.1);
+		return {
+			k,
+			x: leftInset + availW / 2,
+			y: PAD_TOP + availH / 2
+		};
+	}
+
 	/**
 	 * Opening view, in order of preference:
-	 *  1. the whole window, when it reads at a legible scale;
-	 *  2. for shallow windows, the focal person with their nearest kin;
-	 *  3. for deep windows, every generation column at once — a slice through
+	 *  1. in Fan auto mode, frame the ~7-generation core so it reads crisply right
+	 *     away while outer rings remain on the infinite canvas to zoom out into;
+	 *  2. the whole window, when it reads at a legible scale;
+	 *  3. for shallow windows, the focal person with their nearest kin;
+	 *  4. for deep windows, every generation column at once — a slice through
 	 *     the whole tree in galaxy zoom, centred on the focal person's line.
 	 */
 	function homeCamera(): Cam {
+		if (isFan) {
+			return depth === 'auto' && layout.maxGenerationUp > FAN_CORE_DEPTH ? fanCoreCamera() : fitCamera();
+		}
 		const fit = fitCamera();
 		const root = rootNode;
-		if (!root || isFan || isPath || layout.nodes.length <= 3 || fit.k >= 0.45) {
-			return isFan ? fit : { ...fit, k: Math.min(fit.k, 1), ...recentre(fit, Math.min(fit.k, 1)) };
+		if (!root || isPath || layout.nodes.length <= 3 || fit.k >= 0.45) {
+			return { ...fit, k: Math.min(fit.k, 1), ...recentre(fit, Math.min(fit.k, 1)) };
 		}
 		const b = layout.bounds;
 		const availW = Math.max(120, stageW - leftInset - rightInset);
@@ -742,7 +773,7 @@
 	// Reset the camera whenever the *shape* of the question changes — not on
 	// every selection, and not when the stage merely resizes.
 	const cameraKey = $derived(
-		`${mode}|${layout.rootPersonId}|${layout.orientation}|${effectiveDepth}|${isPath ? (layout.relationshipPath?.toPersonId ?? '') : ''}`
+		`${mode}|${layout.rootPersonId}|${layout.orientation}|${depth === 'auto' ? 'auto' : effectiveDepth}|${effectiveDepth}|${isPath ? (layout.relationshipPath?.toPersonId ?? '') : ''}`
 	);
 	let appliedKey = '';
 
@@ -1032,7 +1063,7 @@
 	const pathMissing = $derived(isPath && layout.relationshipPath !== null && !layout.relationshipPath.found);
 
 	const depthOptions = $derived(
-		[3, 4, 5, 6, 8, 12, deepest].filter((v, i, arr) => v <= deepest && arr.indexOf(v) === i)
+		[3, 4, 5, 6, 8, 10, 12, 16, 20, deepest].filter((v, i, arr) => v <= deepest && arr.indexOf(v) === i)
 	);
 </script>
 
@@ -1085,33 +1116,45 @@
 			{/if}
 		</div>
 
-		<div class="tool-group">
+		<div class={['tool-group', isPath && 'tool-group--path']}>
 			<button
 				type="button"
-				class="icon-btn icon-btn--line"
-				disabled={isFan}
+				class={['icon-btn icon-btn--line orient-btn', isFan && 'orient-btn--disabled']}
+				disabled={isFan || isPath}
 				title={vertical ? 'Lay out left to right' : 'Lay out bottom to top'}
 				aria-label="Toggle tree orientation"
 				onclick={() => archiveStore.setTreeOrientation(vertical ? 'horizontal' : 'vertical')}
 			>
 				<Icon name="rotate" size={15} />
 			</button>
-			<label class="depth">
-				<span class="sr-only">Generations shown</span>
-				<select
-					class="select depth-select"
-					value={String(depth)}
-					disabled={isPath}
-					onchange={(e) => (depth = e.currentTarget.value === 'auto' ? 'auto' : Number(e.currentTarget.value))}
-				>
-					<option value="auto">Auto · {effectiveDepth} generations</option>
-					{#each depthOptions as option (option)}
-						<option value={String(option)}>
-							{option === deepest ? `All ${option} generations` : `${option} generations back`}
-						</option>
-					{/each}
-				</select>
-			</label>
+			{#if !isPath}
+				<label class="depth">
+					<span class="sr-only">Generations shown</span>
+					<select
+						class="select depth-select"
+						value={String(depth)}
+						onchange={(e) => (depth = e.currentTarget.value === 'auto' ? 'auto' : Number(e.currentTarget.value))}
+					>
+						<option value="auto">Auto · {effectiveDepth} gen</option>
+						{#each depthOptions as option (option)}
+							<option value={String(option)}>
+								{option === deepest ? `All ${option} gen` : `${option} generations`}
+							</option>
+						{/each}
+					</select>
+				</label>
+				{#if deepest > 0}
+					<button
+						type="button"
+						class="btn depth-all"
+						aria-pressed={depth === deepest}
+						title={depth === deepest ? 'Back to automatic depth' : `Show all ${deepest} generations`}
+						onclick={() => (depth = depth === deepest ? 'auto' : deepest)}
+					>
+						All {deepest}
+					</button>
+				{/if}
+			{/if}
 			<button
 				type="button"
 				class="btn notables-toggle"
@@ -1761,6 +1804,11 @@
 		width: auto;
 		font-size: 13px;
 		background-color: transparent;
+	}
+	.depth-all[aria-pressed='true'] {
+		background: var(--ink);
+		border-color: var(--ink);
+		color: var(--paper);
 	}
 	.notables-toggle[aria-pressed='true'] {
 		background: var(--hover);
@@ -2962,7 +3010,7 @@
 	@media (max-width: 899px) {
 		.toolbar {
 			flex-wrap: wrap;
-			gap: 8px;
+			gap: 6px;
 			padding: 8px 12px;
 		}
 		.modes {
@@ -2972,14 +3020,15 @@
 		}
 		.modes > button {
 			flex: 1;
-			padding: 0 8px;
+			height: 34px;
+			padding: 0 6px;
 			font-size: 12px;
 		}
 		.modes :global(svg) {
 			display: none;
 		}
 		.perspective {
-			flex: 1;
+			flex: 1 1 100%;
 			padding-left: 0;
 			border-left: 0;
 		}
@@ -2989,21 +3038,54 @@
 		.persp-btn {
 			width: 100%;
 			max-width: none;
+			min-height: 36px;
+			height: 36px;
 			justify-content: flex-start;
 		}
 		.persp-btn :global(svg:last-child) {
 			margin-left: auto;
 		}
-		.depth,
+		.tool-group {
+			width: 100%;
+			gap: 6px;
+		}
+		.tool-group .btn,
+		.tool-group .icon-btn {
+			min-height: 36px;
+			height: 36px;
+		}
+		.tool-group .icon-btn {
+			width: 36px;
+		}
+		.orient-btn--disabled,
+		.tool-group--path .orient-btn {
+			display: none;
+		}
+		.depth {
+			display: flex;
+			flex: 1;
+			min-width: 0;
+		}
+		.depth-select {
+			width: 100%;
+			max-width: none;
+			height: 36px;
+			font-size: 13px;
+		}
+		.depth-all {
+			flex: none;
+			padding: 0 10px;
+		}
 		.stats {
 			display: none;
 		}
 		.notables-toggle {
+			flex: none;
 			padding: 0 10px;
 		}
 		.pop {
 			position: fixed;
-			top: calc(var(--header-h) + 110px);
+			top: calc(var(--header-h) + 136px);
 			left: 12px;
 			right: 12px;
 			width: auto;
