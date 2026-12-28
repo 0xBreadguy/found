@@ -16,6 +16,12 @@ import type {
 	SourceTier
 } from '@found/core/schema';
 import { buildPersonYearSpans, matchesPersonYearRange } from './person-spans';
+import {
+	computeLineageSides,
+	matchesLineageSide,
+	type LineageSide,
+	type LineageSideIndex
+} from './lineage-sides';
 
 export interface OverviewMetrics {
 	title: string;
@@ -75,6 +81,9 @@ export interface TimelineFilter {
 	yearRange?: [number, number] | null;
 	kinds?: EventKind[];
 	branch?: string | null;
+	side?: LineageSide | null;
+	sideRootPersonId?: string;
+	lineageSides?: LineageSideIndex | null;
 	epistemic?: EpistemicGrade | null;
 	search?: string;
 }
@@ -140,6 +149,9 @@ export type LedgerSortField =
 export interface LedgerOptions {
 	search?: string;
 	branch?: string | null;
+	side?: LineageSide | null;
+	sideRootPersonId?: string;
+	lineageSides?: LineageSideIndex | null;
 	epistemic?: EpistemicGrade | null;
 	status?: ResearchStatus | null;
 	yearRange?: [number, number] | null;
@@ -408,6 +420,10 @@ export function computeTimelineBuckets(
 	const { peopleById, placesById } = indexBundle(bundle);
 	const kindSet = filter.kinds && filter.kinds.length > 0 ? new Set(filter.kinds) : null;
 	const branchLower = filter.branch?.trim().toLowerCase() || null;
+	const sideFilter = filter.side ?? null;
+	const sides = sideFilter
+		? (filter.lineageSides ?? computeLineageSides(bundle, filter.sideRootPersonId))
+		: null;
 	const searchLower = filter.search?.trim().toLowerCase() || null;
 
 	const items: TimelineItem[] = [];
@@ -468,6 +484,9 @@ export function computeTimelineBuckets(
 			branchLower &&
 			!item.people.some((p) => (p.branch ?? '').trim().toLowerCase() === branchLower)
 		) {
+			return false;
+		}
+		if (sideFilter && !item.people.some((p) => matchesLineageSide(p.id, sideFilter, sides))) {
 			return false;
 		}
 		if (filter.yearRange) {
@@ -543,13 +562,20 @@ export function computeRankedCorridors(
 		yearRange?: [number, number] | null;
 		branch?: string | null;
 		epistemic?: EpistemicGrade | null;
+		side?: LineageSide | null;
+		sideRootPersonId?: string;
+		lineageSides?: LineageSideIndex | null;
 	} = {}
 ): RankedCorridor[] {
 	const { peopleById } = indexBundle(bundle);
 	const branchLower = filter.branch?.trim().toLowerCase() || null;
 	const epistemicFilter = filter.epistemic ?? null;
+	const sideFilter = filter.side ?? null;
+	const sides = sideFilter
+		? (filter.lineageSides ?? computeLineageSides(bundle, filter.sideRootPersonId))
+		: null;
 	const personSpans = filter.yearRange ? buildPersonYearSpans(bundle) : null;
-	const hasFilters = Boolean(branchLower || epistemicFilter || filter.yearRange);
+	const hasFilters = Boolean(branchLower || sideFilter || epistemicFilter || filter.yearRange);
 
 	const ranked: RankedCorridor[] = [];
 
@@ -558,6 +584,7 @@ export function computeRankedCorridors(
 			.map((id) => peopleById.get(id))
 			.filter((p): p is PublicPerson => Boolean(p))
 			.filter((p) => !branchLower || (p.branch ?? '').trim().toLowerCase() === branchLower)
+			.filter((p) => !sideFilter || matchesLineageSide(p.id, sideFilter, sides))
 			.filter((p) => !epistemicFilter || p.epistemic === epistemicFilter)
 			.filter((p) => !filter.yearRange || matchesPersonYearRange(personSpans?.get(p.id), filter.yearRange));
 
@@ -681,15 +708,26 @@ const PRIORITY_RANK: Record<OpenMystery['priority'], number> = {
 
 export function computeMysteriesView(
 	bundle: PublishedBundle,
-	filter: { branch?: string | null; priority?: OpenMystery['priority'] | null } = {}
+	filter: {
+		branch?: string | null;
+		side?: LineageSide | null;
+		sideRootPersonId?: string;
+		lineageSides?: LineageSideIndex | null;
+		priority?: OpenMystery['priority'] | null;
+	} = {}
 ): MysteriesViewModel {
 	const { peopleById, placesById } = indexBundle(bundle);
 	const branchLower = filter.branch?.trim().toLowerCase() || null;
+	const sideFilter = filter.side ?? null;
+	const sides = sideFilter
+		? (filter.lineageSides ?? computeLineageSides(bundle, filter.sideRootPersonId))
+		: null;
 
 	const enriched: EnrichedMystery[] = bundle.mysteries
 		.filter((m) => {
 			if (filter.priority && m.priority !== filter.priority) return false;
 			if (branchLower && (m.branch ?? '').trim().toLowerCase() !== branchLower) return false;
+			if (sideFilter && !matchesLineageSide(m.personId, sideFilter, sides)) return false;
 			return true;
 		})
 		.map((m) => {
@@ -793,11 +831,16 @@ export function computeLedgerRows(
 	const searchLower = options.search?.trim().toLowerCase() || null;
 	const branchLower = options.branch?.trim().toLowerCase() || null;
 	const personSpans = options.yearRange ? buildPersonYearSpans(bundle) : null;
+	const sideFilter = options.side ?? null;
+	const sides = sideFilter
+		? (options.lineageSides ?? computeLineageSides(bundle, options.sideRootPersonId))
+		: null;
 
 	const rows: LedgerRow[] = [];
 
 	for (const p of bundle.people) {
 		if (branchLower && (p.branch ?? '').trim().toLowerCase() !== branchLower) continue;
+		if (sideFilter && !matchesLineageSide(p.id, sideFilter, sides)) continue;
 		if (options.epistemic && p.epistemic !== options.epistemic) continue;
 		if (options.status && p.researchStatus !== options.status) continue;
 		if (options.yearRange && !matchesPersonYearRange(personSpans?.get(p.id), options.yearRange)) continue;

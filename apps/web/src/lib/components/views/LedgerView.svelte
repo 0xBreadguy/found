@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { EpistemicGrade, ResearchStatus } from '@found/core/schema';
 	import Icon from '../Icon.svelte';
+	import LineageSelect from '../LineageSelect.svelte';
 	import ConfidenceMeter from '../ConfidenceMeter.svelte';
 	import TierMark from '../TierMark.svelte';
 	import type { LedgerSortField } from '$lib/engine';
@@ -51,6 +52,7 @@
 				archiveStore.statusFilter ||
 				archiveStore.yearRange ||
 				archiveStore.branchFilter ||
+				archiveStore.sideFilter ||
 				ui.ledgerTier
 		)
 	);
@@ -116,19 +118,7 @@
 					<option value={status}>{STATUS_LABEL[status]}</option>
 				{/each}
 			</select>
-			{#if archiveStore.availableBranches.length > 0}
-				<select
-					class="select"
-					aria-label="Branch"
-					value={archiveStore.branchFilter ?? ''}
-					onchange={(e) => archiveStore.setBranchFilter(e.currentTarget.value || null)}
-				>
-					<option value="">Any branch</option>
-					{#each archiveStore.availableBranches as branch (branch)}
-						<option value={branch}>{branch}</option>
-					{/each}
-				</select>
-			{/if}
+			<LineageSelect allLabel="Any branch" ariaLabel="Lineage or branch" />
 			<div class="tiers" role="group" aria-label="Significance tier">
 				{#each TIERS as tier (tier)}
 					<button

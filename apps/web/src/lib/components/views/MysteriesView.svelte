@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import Icon from '../Icon.svelte';
+	import LineageSelect from '../LineageSelect.svelte';
 	import ConfidenceMeter from '../ConfidenceMeter.svelte';
 	import TierMark from '../TierMark.svelte';
 	import type { EnrichedMystery } from '$lib/engine';
@@ -101,6 +102,11 @@
 					{/if}
 				{/each}
 			</div>
+			{#if archiveStore.availableSides.length > 0 || archiveStore.availableBranches.length > 0}
+				<div class="lineage">
+					<LineageSelect allLabel="Every branch" ariaLabel="Filter mysteries by side or branch" />
+				</div>
+			{/if}
 			{#if regions.length > 0}
 				<label class="region">
 					<span class="sr-only">Region</span>
@@ -227,7 +233,8 @@
 		font-size: 10.5px;
 		opacity: 0.65;
 	}
-	.region .select {
+	.region .select,
+	.lineage :global(.select) {
 		height: 32px;
 		width: 230px;
 		font-size: 13px;
