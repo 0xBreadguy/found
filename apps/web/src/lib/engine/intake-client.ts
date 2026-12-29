@@ -133,14 +133,17 @@ function parseSignedInAs(value: unknown): string | undefined {
 export function parseHostLinks(value: unknown): HostLink[] | undefined {
 	if (!Array.isArray(value)) return undefined;
 	const links: HostLink[] = [];
+	const seen = new Set<string>();
 	for (const item of value) {
 		if (links.length >= MAX_HOST_LINKS) break;
 		if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
 		const { href, label, kind } = item as Record<string, unknown>;
 		if (typeof href !== 'string' || !/^\/(?![/\\])[^\s]*$/.test(href)) continue;
+		if (seen.has(href)) continue;
 		if (typeof label !== 'string') continue;
 		const text = label.trim();
 		if (!text || text.length > MAX_LINK_LABEL) continue;
+		seen.add(href);
 		links.push(kind === 'submissions' || kind === 'review' ? { href, label: text, kind } : { href, label: text });
 	}
 	return links.length ? links : undefined;

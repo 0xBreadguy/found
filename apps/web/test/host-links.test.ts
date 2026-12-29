@@ -33,6 +33,21 @@ describe('parseHostLinks', () => {
 		).toEqual([{ href: '/kept', label: 'Kept' }]);
 	});
 
+	test('deduplicates hrefs while keeping the first valid entry', () => {
+		expect(
+			parseHostLinks([
+				{ href: '/mine', label: '' },
+				{ href: '/mine', label: 'My suggestions', kind: 'submissions' },
+				{ href: '/mine', label: 'Duplicate', kind: 'review' },
+				{ href: '/review', label: 'Review', kind: 'review' },
+				{ href: '/review', label: 'Review again' }
+			])
+		).toEqual([
+			{ href: '/mine', label: 'My suggestions', kind: 'submissions' },
+			{ href: '/review', label: 'Review', kind: 'review' }
+		]);
+	});
+
 	test('returns undefined for no usable links and caps the list', () => {
 		expect(parseHostLinks(undefined)).toBeUndefined();
 		expect(parseHostLinks({ href: '/a', label: 'A' })).toBeUndefined();
