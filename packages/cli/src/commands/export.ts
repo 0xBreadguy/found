@@ -58,16 +58,23 @@ export function checkExportedBundle(
   const findings: ExportFinding[] = [];
   // Compile the name pattern once: it holds every hidden name, and this runs on every string.
   const scan = scanner(hiddenNames(archive, bundle.projectionMode, referenceYear));
+  const piiOnlyScan = scanner([]);
+  const deceasedIdentityKeys = new Set(["displayName", "givenName", "surname", "maidenName", "nameVariants"]);
 
-  const visit = (value: unknown, path: string) => {
+  const visit = (value: unknown, path: string, activeScan = scan) => {
     if (typeof value === "string") {
-      for (const finding of scan(value).findings) {
+      for (const finding of activeScan(value).findings) {
         findings.push({ kind: finding.kind, path, excerpt: mask(finding.match) });
       }
     } else if (Array.isArray(value)) {
-      value.forEach((item, index) => visit(item, `${path}[${index}]`));
+      value.forEach((item, index) => visit(item, `${path}[${index}]`, activeScan));
     } else if (typeof value === "object" && value !== null) {
-      for (const [key, entry] of Object.entries(value)) visit(entry, path ? `${path}.${key}` : key);
+      const isDeceasedPerson =
+        /^people\[\d+\]$/.test(path) && (value as { isLiving?: unknown }).isLiving === false;
+      for (const [key, entry] of Object.entries(value)) {
+        const nextScan = isDeceasedPerson && deceasedIdentityKeys.has(key) ? piiOnlyScan : activeScan;
+        visit(entry, path ? `${path}.${key}` : key, nextScan);
+      }
     }
   };
   visit(bundle, "");

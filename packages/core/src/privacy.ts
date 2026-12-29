@@ -204,6 +204,13 @@ export function projectToPublicBundle(
   const scan = scanner(names.concat(collectProtectedLivingNames(archive.people, hidden)));
   const clean = (s?: string): s is string => typeof s === "string" && !!s.trim() && scan(s).clean;
   const text = (s?: string) => (clean(s) ? s : undefined);
+  // Provably deceased ancestors' own structured identity fields are keyed by person ID,
+  // so they must still pass PII & private-identifier checks without being redacted just
+  // because a hidden living descendant happens to share the same full name (homonym).
+  const scanDeceasedIdentity = scanner(names);
+  const cleanDeceasedIdentity = (s?: string): s is string =>
+    typeof s === "string" && !!s.trim() && scanDeceasedIdentity(s).clean;
+  const deceasedIdentityText = (s?: string) => (cleanDeceasedIdentity(s) ? s : undefined);
   const reviewed = (r?: ReviewedText) => (r && verifyReviewedText(r) ? text(r.text) : undefined);
   const date = (d?: FuzzyDate): FuzzyDate | undefined =>
     d && clean(d.raw)
@@ -269,11 +276,11 @@ export function projectToPublicBundle(
     }
     people.push({
       ...base,
-      displayName: text(p.displayName) ?? "Unnamed Relative",
-      givenName: text(p.givenName),
-      surname: text(p.surname),
-      maidenName: text(p.maidenName),
-      nameVariants: p.nameVariants?.filter(clean),
+      displayName: deceasedIdentityText(p.displayName) ?? "Unnamed Relative",
+      givenName: deceasedIdentityText(p.givenName),
+      surname: deceasedIdentityText(p.surname),
+      maidenName: deceasedIdentityText(p.maidenName),
+      nameVariants: p.nameVariants?.filter(cleanDeceasedIdentity),
       sex: p.sex,
       branch: text(p.branch),
       isLiving: false,

@@ -394,6 +394,38 @@ test("public loader rejects unknown nested keys, leaked persons, PII, and incomp
   expect(() => validatePublishedBundle(b)).toThrow();
 });
 
+test("provably deceased ancestor keeps own name when sharing a homonym with a hidden living descendant", () => {
+  const grandfather = person("g1", {
+    displayName: "Arthur Lindholm",
+    givenName: "Arthur",
+    surname: "Lindholm",
+    birth: date("1860"),
+    death: date("1920"),
+    publicSummary: reviewed("Lived in Uppsala with grandson Arthur Lindholm."),
+  });
+  const father = person("f1", {
+    displayName: "Arthur Lindholm",
+    givenName: "Arthur",
+    surname: "Lindholm",
+    birth: date("1887-07-08"),
+  });
+  const livingSon = person("s1", {
+    displayName: "Arthur Lindholm",
+    givenName: "Arthur",
+    surname: "Lindholm",
+    livingStatus: "living",
+  });
+  const a = archive(grandfather, father, livingSon);
+  a.relationships = [parent("g1", "f1"), parent("f1", "s1")];
+  const out = projectToPublicBundle(a, strict);
+  const byId = new Map(out.people.map((p) => [p.id, p]));
+  expect(byId.get("g1")?.displayName).toBe("Arthur Lindholm");
+  expect(byId.get("f1")?.displayName).toBe("Arthur Lindholm");
+  expect(byId.get("s1")?.displayName).toBe("Living Relative");
+  // Free-text prose mentioning the homonym is still scrubbed.
+  expect(byId.get("g1")?.summary).toBeUndefined();
+});
+
 test("DAG and chronology audit catches contradictions, dangling refs and duplicate IDs", () => {
   const mother = person("m", { sex: "F", birth: date("1900"), death: date("1910") });
   const father = person("f", { sex: "M", birth: date("1890"), death: date("1910") });
