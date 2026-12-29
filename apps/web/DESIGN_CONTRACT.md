@@ -125,6 +125,7 @@ Reads and syncs `?view=...&person=...&root=...&mode=...` plus `/p/<id>` (routed 
 - `submitDispute(payload)`
 - `submitNodeSuggestion(payload)`
 - `exportSubmissionPackage(kind, payload)` — offline/static fallback that downloads a self-contained JSON receipt (`found-submission-<kind>-<timestamp>.json`) when `intakeEnabled === false`.
+- Host sign-in: a site that fronts the archive with its own sign-in (Cloudflare Access, an SSO proxy) and answers `/api/intake/status` itself reports `authRequired: false, authenticated: true`, so no passcode prompt appears. It may also send `signedInAs` (display string) and `links: [{ href, label, kind? }]`. The header renders those links, and the receipt shows the `kind: 'submissions'` link as "Track it on …". `parseHostLinks()` keeps only same-origin paths, at most 4, with labels of 40 characters or fewer.
 
 ### `dataset-views.ts`
 Pure selector functions usable directly or via `archiveStore`:

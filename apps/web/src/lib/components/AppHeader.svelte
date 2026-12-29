@@ -88,6 +88,24 @@
 	</nav>
 
 	<div class="tools">
+		{#if archiveStore.intakeStatus.links}
+			<!-- Pages the host's own sign-in gates, e.g. a reader's submissions or a review queue. -->
+			<nav class="host-links" aria-label={t('nav.account')}>
+				{#each archiveStore.intakeStatus.links as link (link.href)}
+					<a
+						class="host-link"
+						href={link.href}
+						aria-label={link.label}
+						title={archiveStore.intakeStatus.signedInAs
+							? `${link.label} — ${archiveStore.intakeStatus.signedInAs}`
+							: link.label}
+					>
+						<Icon name={link.kind === 'review' ? 'shield' : link.kind === 'submissions' ? 'list' : 'arrow-up-right'} size={15} />
+						<span class="host-link-label">{link.label}</span>
+					</a>
+				{/each}
+			</nav>
+		{/if}
 		<div class="desktop-only">
 			<GlobalSearch mode="inline" />
 		</div>
@@ -222,6 +240,39 @@
 		font-weight: 500;
 	}
 
+	.host-links {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		margin-right: 2px;
+	}
+	.host-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		height: 32px;
+		padding: 0 8px;
+		border-radius: var(--r-sm);
+		font-size: 12.5px;
+		font-weight: 450;
+		line-height: 1;
+		color: var(--ink-3);
+		white-space: nowrap;
+		text-decoration: none;
+		transition:
+			color 150ms ease-out,
+			background-color 150ms ease-out;
+	}
+	/* Icons alone below ~1360px, where the tabs plus search already claim the row. */
+	.host-link-label {
+		display: none;
+	}
+	@media (min-width: 1360px) {
+		.host-link-label {
+			display: inline;
+		}
+	}
+
 	.theme-toggle {
 		position: relative;
 	}
@@ -255,6 +306,10 @@
 	@media (hover: hover) and (pointer: fine) {
 		.nav-item:hover {
 			color: var(--ink);
+		}
+		.host-link:hover {
+			color: var(--ink);
+			background: var(--sunken);
 		}
 	}
 
