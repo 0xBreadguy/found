@@ -1,10 +1,30 @@
 import type { EventKind, IntakeKind, IntakeSubmission } from '@found/core/schema';
 
+/**
+ * A page the hosting site offers the signed-in reader, e.g. their own submissions or a
+ * review queue. Only hosts that front the archive with their own sign-in (Cloudflare
+ * Access, an SSO proxy) and answer `/api/intake/status` themselves send these.
+ */
+export interface HostLink {
+	/** Same-origin path; anything else is dropped. */
+	href: string;
+	label: string;
+	/** `submissions` also becomes the "track it" link on an intake receipt. */
+	kind?: 'submissions' | 'review';
+}
+
+const MAX_HOST_LINKS = 4;
+const MAX_LINK_LABEL = 40;
+const MAX_SIGNED_IN_AS = 200;
+
 export interface IntakeStatus {
 	intakeEnabled: boolean;
 	authRequired: boolean;
 	authenticated: boolean;
 	mode: 'worker' | 'static';
+	/** Who the host's own sign-in says the reader is, for display only. */
+	signedInAs?: string;
+	links?: HostLink[];
 	maxUploadBytes?: number;
 	/** Ceiling on one whole submission: every attachment plus the form itself. */
 	maxRequestBytes?: number;
@@ -81,12 +101,14 @@ export async function fetchIntakeStatus(): Promise<IntakeStatus> {
 		if (!res.ok) return { ...STATIC_FALLBACK_STATUS };
 		const contentType = res.headers.get('content-type') ?? '';
 		if (!contentType.includes('application/json')) return { ...STATIC_FALLBACK_STATUS };
-		const data = (await res.json()) as Partial<IntakeStatus>;
+		const data = (await res.json()) as Partial<Record<keyof IntakeStatus, unknown>>;
 		return {
 			intakeEnabled: Boolean(data.intakeEnabled),
 			authRequired: Boolean(data.authRequired),
 			authenticated: Boolean(data.authenticated),
 			mode: data.intakeEnabled ? 'worker' : 'static',
+			signedInAs: parseSignedInAs(data.signedInAs),
+			links: parseHostLinks(data.links),
 			maxUploadBytes: typeof data.maxUploadBytes === 'number' ? data.maxUploadBytes : undefined,
 			maxRequestBytes: typeof data.maxRequestBytes === 'number' ? data.maxRequestBytes : undefined,
 			maxFiles: typeof data.maxFiles === 'number' ? data.maxFiles : undefined,
@@ -95,6 +117,33 @@ export async function fetchIntakeStatus(): Promise<IntakeStatus> {
 	} catch {
 		return { ...STATIC_FALLBACK_STATUS };
 	}
+}
+
+function parseSignedInAs(value: unknown): string | undefined {
+	if (typeof value !== 'string') return undefined;
+	const trimmed = value.trim();
+	return trimmed && trimmed.length <= MAX_SIGNED_IN_AS ? trimmed : undefined;
+}
+
+/**
+ * Host links are advisory display data: malformed entries are dropped one by one, and only
+ * same-origin paths survive, so a status response can never inject `javascript:` or an
+ * off-site URL into the header.
+ */
+export function parseHostLinks(value: unknown): HostLink[] | undefined {
+	if (!Array.isArray(value)) return undefined;
+	const links: HostLink[] = [];
+	for (const item of value) {
+		if (links.length >= MAX_HOST_LINKS) break;
+		if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+		const { href, label, kind } = item as Record<string, unknown>;
+		if (typeof href !== 'string' || !/^\/(?![/\\])[^\s]*$/.test(href)) continue;
+		if (typeof label !== 'string') continue;
+		const text = label.trim();
+		if (!text || text.length > MAX_LINK_LABEL) continue;
+		links.push(kind === 'submissions' || kind === 'review' ? { href, label: text, kind } : { href, label: text });
+	}
+	return links.length ? links : undefined;
 }
 
 export async function unlockFamilyAccess(
