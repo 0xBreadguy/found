@@ -2,6 +2,7 @@
 	import Icon from './Icon.svelte';
 	import { VIEWS } from './AppHeader.svelte';
 	import { archiveStore } from '$lib/stores/archive.svelte';
+	import { i18n, SUPPORTED_LOCALES, t, type LocaleCode } from '$lib/i18n/i18n.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
 	import { fadeIn, fadeOut, sheetIn, sheetOut } from '$lib/ui/motion';
 
@@ -20,7 +21,7 @@
 			onclick={() => ui.go(view.id)}
 		>
 			<Icon name={view.icon} size={20} />
-			<span>{view.label}</span>
+			<span>{t(view.labelKey)}</span>
 		</button>
 	{/each}
 	<button
@@ -31,16 +32,16 @@
 		onclick={() => (ui.moreOpen = !ui.moreOpen)}
 	>
 		<Icon name="more" size={20} />
-		<span>More</span>
+		<span>{t('nav.more')}</span>
 	</button>
 </nav>
 
 {#if ui.moreOpen}
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 	<div class="scrim" onclick={() => (ui.moreOpen = false)} in:fadeIn out:fadeOut></div>
-	<div class="more-sheet" role="dialog" aria-label="More views" in:sheetIn out:sheetOut>
+	<div class="more-sheet" role="dialog" aria-label={t('nav.more')} in:sheetIn out:sheetOut>
 		<div class="grabber" aria-hidden="true"></div>
-		<p class="kicker head">Research lenses</p>
+		<p class="kicker head">{t('nav.researchLenses')}</p>
 		<ul>
 			{#each SECONDARY as view (view.id)}
 				<li>
@@ -51,13 +52,13 @@
 						onclick={() => ui.go(view.id)}
 					>
 						<Icon name={view.icon} size={18} />
-						<span>{view.label}</span>
+						<span>{t(view.labelKey)}</span>
 						<Icon name="chevron-right" size={14} class="chev" />
 					</button>
 				</li>
 			{/each}
 		</ul>
-		<p class="kicker head">Your own data</p>
+		<p class="kicker head">{t('nav.yourOwnData')}</p>
 		<button
 			type="button"
 			class="row"
@@ -67,9 +68,23 @@
 			}}
 		>
 			<Icon name="folder" size={18} />
-			<span>Open local tree</span>
+			<span>{t('nav.openLocalTree')}</span>
 			<span class="row-note">.json · .ged · .gdz</span>
 		</button>
+		<div class="row row--lang">
+			<Icon name="globe" size={18} />
+			<span>{t('nav.language')}</span>
+			<select
+				class="select mobile-lang"
+				aria-label={t('nav.language')}
+				value={i18n.locale}
+				onchange={(e) => i18n.setLocale(e.currentTarget.value as LocaleCode)}
+			>
+				{#each SUPPORTED_LOCALES as loc (loc.code)}
+					<option value={loc.code}>{loc.nativeLabel}</option>
+				{/each}
+			</select>
+		</div>
 	</div>
 {/if}
 
@@ -168,6 +183,13 @@
 		font-size: 11px;
 		font-weight: 400;
 		color: var(--ink-3);
+	}
+	.mobile-lang {
+		margin-left: auto;
+		width: auto;
+		min-width: 112px;
+		height: 34px;
+		font-size: 13px;
 	}
 
 	@media (max-width: 899px) {

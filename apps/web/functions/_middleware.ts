@@ -20,7 +20,7 @@ import {
   sessionCookie,
   verifyInviteToken,
 } from "./lib/auth";
-import { renderGatePage } from "./lib/gate-page";
+import { detectGateLocale, renderGatePage } from "./lib/gate-page";
 import { apiError, redirect } from "./lib/http";
 import type { PagesContext } from "./types";
 
@@ -56,10 +56,12 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   const url = new URL(request.url);
   const isApi = url.pathname.startsWith("/api/");
 
+  const lang = detectGateLocale(request);
+
   if (isMisconfigured(env)) {
     return isApi
       ? apiError(503, "misconfigured", MISCONFIGURED_MESSAGE)
-      : renderGatePage({ notice: "misconfigured" });
+      : renderGatePage({ notice: "misconfigured", lang });
   }
   if (!isAuthRequired(env)) return context.next();
   if (isOpenPath(url.pathname)) return context.next();
@@ -79,12 +81,12 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     }
     const attempt = await limitAttempts(request, verify);
     if (attempt.ok) return redirect(next, 302, { "Set-Cookie": sessionCookie(await createSessionToken(env)) });
-    if (attempt.retryAfterSeconds === null) return renderGatePage({ next, notice: "invalid_invite" });
+    if (attempt.retryAfterSeconds === null) return renderGatePage({ next, notice: "invalid_invite", lang });
     const headers = { "Retry-After": String(attempt.retryAfterSeconds) };
-    return renderGatePage({ next, notice: "rate_limited", status: 429, headers });
+    return renderGatePage({ next, notice: "rate_limited", status: 429, headers, lang });
   }
 
   if (authenticated) return uncacheable(await context.next());
   if (isApi) return apiError(401, "unauthorized", "Enter the family passcode to continue.");
-  return renderGatePage({ next: isNavigation ? safeNextPath(url.pathname + url.search) : "/" });
+  return renderGatePage({ next: isNavigation ? safeNextPath(url.pathname + url.search) : "/", lang });
 }

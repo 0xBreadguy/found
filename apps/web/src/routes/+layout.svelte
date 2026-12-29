@@ -2,10 +2,12 @@
 	import '../app.css';
 	import { onMount } from 'svelte';
 	import { archiveStore } from '$lib/stores/archive.svelte';
+	import { i18n } from '$lib/i18n/i18n.svelte';
 
 	let { children } = $props();
 
 	onMount(() => {
+		i18n.init();
 		void archiveStore.initialize();
 	});
 

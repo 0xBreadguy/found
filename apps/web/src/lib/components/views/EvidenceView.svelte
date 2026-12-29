@@ -3,6 +3,7 @@
 	import Icon from '../Icon.svelte';
 	import { computeEvidenceView } from '$lib/engine';
 	import { archiveStore } from '$lib/stores/archive.svelte';
+	import { t, tMedia, tSourceTier } from '$lib/i18n/i18n.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
 	import {
 		MEDIA_LABEL,
@@ -101,20 +102,20 @@
 		<div class="toolbar">
 			{#if tab === 'gallery'}
 				<button type="button" class="chip" aria-pressed={category === 'all'} onclick={() => (category = 'all')}>
-					All <span class="num">{fmtInt(totals.media.length)}</span>
+					{t('common.all')} <span class="num">{fmtInt(totals.media.length)}</span>
 				</button>
 				{#each categories as c (c.id)}
 					<button type="button" class="chip" aria-pressed={category === c.id} onclick={() => (category = category === c.id ? 'all' : c.id)}>
-						{MEDIA_LABEL[c.id]} <span class="num">{fmtInt(c.count)}</span>
+						{tMedia(c.id)} <span class="num">{fmtInt(c.count)}</span>
 					</button>
 				{/each}
 			{:else}
 				<button type="button" class="chip" aria-pressed={sourceTier === 'all'} onclick={() => (sourceTier = 'all')}>
-					All tiers <span class="num">{fmtInt(totals.sources.length)}</span>
+					{t('common.all')} <span class="num">{fmtInt(totals.sources.length)}</span>
 				</button>
-				{#each tiers as t (t.id)}
-					<button type="button" class="chip" aria-pressed={sourceTier === t.id} onclick={() => (sourceTier = sourceTier === t.id ? 'all' : t.id)}>
-						{SOURCE_TIER_LABEL[t.id]} <span class="num">{fmtInt(t.count)}</span>
+				{#each tiers as tierItem (tierItem.id)}
+					<button type="button" class="chip" aria-pressed={sourceTier === tierItem.id} onclick={() => (sourceTier = sourceTier === tierItem.id ? 'all' : tierItem.id)}>
+						{tSourceTier(tierItem.id)} <span class="num">{fmtInt(tierItem.count)}</span>
 					</button>
 				{/each}
 			{/if}
@@ -146,7 +147,7 @@
 								{/if}
 								<span class="zoom-hint" aria-hidden="true"><Icon name="zoom" size={15} /></span>
 							</span>
-							<span class="kicker tile-cat">{MEDIA_LABEL[item.category]}{#if item.date?.sortYear}&ensp;·&ensp;{item.date.sortYear}{/if}</span>
+							<span class="kicker tile-cat">{tMedia(item.category)}{#if item.date?.sortYear}&ensp;·&ensp;{item.date.sortYear}{/if}</span>
 							<span class="tile-cap">{prettyCaption(item.caption)}</span>
 							{#if item.mentions.length > 0}
 								<span class="tile-who truncate">{mentionNames(item.mentions)}</span>
@@ -180,7 +181,7 @@
 				{#each view.sources.slice(0, sourceLimit) as source, i (source.id)}
 					<li class="source">
 						<span class="num src-n">{String(i + 1).padStart(3, '0')}</span>
-						<span class="tag src-tier" data-tier={source.tier}>{SOURCE_TIER_LABEL[source.tier]}</span>
+						<span class="tag src-tier" data-tier={source.tier}>{tSourceTier(source.tier)}</span>
 						<span class="src-main">
 							<span class="src-title">{sourceHeading(source.title, source.citation, source.url)}</span>
 							{#if source.url}

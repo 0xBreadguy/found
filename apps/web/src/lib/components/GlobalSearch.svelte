@@ -3,6 +3,7 @@
 	import ConfidenceMeter from './ConfidenceMeter.svelte';
 	import TierMark from './TierMark.svelte';
 	import { archiveStore } from '$lib/stores/archive.svelte';
+	import { t } from '$lib/i18n/i18n.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
 	import { cleanName, fmtInt, genLabel, lifespan, personDisplayName, shortPlace } from '$lib/ui/format';
 	import { confFor, tierFor } from '$lib/ui/research';
@@ -132,8 +133,8 @@
 			bind:this={inputEl}
 			type="search"
 			class="search-input"
-			placeholder="Search people, places, stories"
-			aria-label="Search the archive"
+			placeholder={t('search.placeholder')}
+			aria-label={t('nav.searchArchive')}
 			autocomplete="off"
 			spellcheck="false"
 			value={archiveStore.searchQuery}
@@ -147,7 +148,7 @@
 				<button
 					type="button"
 					class="clear"
-					aria-label="Clear search"
+					aria-label={t('search.clear')}
 					onmousedown={(e) => e.preventDefault()}
 					onclick={() => archiveStore.setSearchQuery('')}
 				>
@@ -157,7 +158,7 @@
 				<kbd class="num">/</kbd>
 			{/if}
 		{:else}
-			<button type="button" class="btn btn--ghost btn--sm cancel" onclick={finish}>Cancel</button>
+			<button type="button" class="btn btn--ghost btn--sm cancel" onclick={finish}>{t('search.cancel')}</button>
 		{/if}
 	</div>
 
@@ -177,13 +178,13 @@
 				</p>
 			{:else if total === 0}
 				<p class="empty">
-					Nothing in the archive matches “{query}”.{#if (archiveStore.bundle?.stats.livingRedactedCount ?? 0) > 0} Protected relatives can’t be searched by name.{/if}
+					{t('search.noResults', { query })}{#if (archiveStore.bundle?.stats.livingRedactedCount ?? 0) > 0} {t('search.protectedNote')}{/if}
 				</p>
 			{:else}
 				{#if people.length > 0}
 					<div class="group">
 						<div class="kicker group-head">
-							<span>People</span><span>{fmtInt(results.people.length)}</span>
+							<span>{t('search.people')}</span><span>{fmtInt(results.people.length)}</span>
 						</div>
 						{#each people as person (person.id)}
 							{const tier = $derived(tierFor(person.id))}
@@ -213,7 +214,7 @@
 				{#if places.length > 0}
 					<div class="group">
 						<div class="kicker group-head">
-							<span>Places</span><span>{fmtInt(results.places.length)}</span>
+							<span>{t('search.places')}</span><span>{fmtInt(results.places.length)}</span>
 						</div>
 						{#each places as place (place.id)}
 							{const i = $derived(indexOf('place', place.id))}
@@ -235,7 +236,7 @@
 				{#if stories.length > 0}
 					<div class="group">
 						<div class="kicker group-head">
-							<span>Stories</span><span>{fmtInt(results.stories.length)}</span>
+							<span>{t('search.stories')}</span><span>{fmtInt(results.stories.length)}</span>
 						</div>
 						{#each stories as story (story.id)}
 							{const i = $derived(indexOf('story', story.id))}
@@ -257,7 +258,7 @@
 				{#if mysteries.length > 0}
 					<div class="group">
 						<div class="kicker group-head">
-							<span>Open mysteries</span><span>{fmtInt(results.mysteries.length)}</span>
+							<span>{t('search.mysteries')}</span><span>{fmtInt(results.mysteries.length)}</span>
 						</div>
 						{#each mysteries as mystery (mystery.id)}
 							{const i = $derived(indexOf('mystery', mystery.id))}
@@ -278,9 +279,9 @@
 				{/if}
 				<button type="button" class="see-all" onclick={seeAllInLedger}>
 					<span>
-						Filter the ledger by “{query}”
+						{t('search.filterLedger', { query })}
 						{#if results.sources.length > 0}
-							<span class="muted">· {fmtInt(results.sources.length)} matching sources</span>
+							<span class="muted">· {t('search.matchingSources', { count: fmtInt(results.sources.length) })}</span>
 						{/if}
 					</span>
 					<Icon name="arrow-right" size={14} />

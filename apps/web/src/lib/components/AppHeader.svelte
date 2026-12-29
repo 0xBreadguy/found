@@ -1,16 +1,17 @@
 <script lang="ts" module>
 	import type { ActiveView } from '$lib/stores/archive.svelte';
+	import type { MessageKey } from '$lib/i18n/i18n.svelte';
 	import type { IconName } from './Icon.svelte';
 
-	export const VIEWS: Array<{ id: ActiveView; label: string; icon: IconName }> = [
-		{ id: 'overview', label: 'Index', icon: 'index' },
-		{ id: 'tree', label: 'Tree', icon: 'tree' },
-		{ id: 'map', label: 'Atlas', icon: 'globe' },
-		{ id: 'timeline', label: 'Timeline', icon: 'clock' },
-		{ id: 'stories', label: 'Stories', icon: 'book' },
-		{ id: 'mysteries', label: 'Mysteries', icon: 'help' },
-		{ id: 'evidence', label: 'Evidence', icon: 'image' },
-		{ id: 'ledger', label: 'Ledger', icon: 'table' }
+	export const VIEWS: Array<{ id: ActiveView; labelKey: MessageKey; label: string; icon: IconName }> = [
+		{ id: 'overview', labelKey: 'nav.overview', label: 'Index', icon: 'index' },
+		{ id: 'tree', labelKey: 'nav.tree', label: 'Tree', icon: 'tree' },
+		{ id: 'map', labelKey: 'nav.map', label: 'Atlas', icon: 'globe' },
+		{ id: 'timeline', labelKey: 'nav.timeline', label: 'Timeline', icon: 'clock' },
+		{ id: 'stories', labelKey: 'nav.stories', label: 'Stories', icon: 'book' },
+		{ id: 'mysteries', labelKey: 'nav.mysteries', label: 'Mysteries', icon: 'help' },
+		{ id: 'evidence', labelKey: 'nav.evidence', label: 'Evidence', icon: 'image' },
+		{ id: 'ledger', labelKey: 'nav.ledger', label: 'Ledger', icon: 'table' }
 	];
 </script>
 
@@ -19,6 +20,7 @@
 	import Icon from './Icon.svelte';
 	import GlobalSearch from './GlobalSearch.svelte';
 	import { archiveStore } from '$lib/stores/archive.svelte';
+	import { i18n, SUPPORTED_LOCALES, t, type LocaleCode } from '$lib/i18n/i18n.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
 
 	let navEl: HTMLElement | null = $state(null);
@@ -39,6 +41,7 @@
 
 	$effect(() => {
 		void archiveStore.activeView;
+		void i18n.locale;
 		measure();
 	});
 
@@ -73,7 +76,7 @@
 				aria-current={archiveStore.activeView === view.id ? 'page' : undefined}
 				onclick={() => ui.go(view.id)}
 			>
-				{view.label}
+				{t(view.labelKey)}
 			</button>
 		{/each}
 		<span
@@ -91,7 +94,7 @@
 		<button
 			type="button"
 			class="icon-btn mobile-only"
-			aria-label="Search the archive"
+			aria-label={t('nav.searchArchive')}
 			onclick={() => (ui.searchOpen = true)}
 		>
 			<Icon name="search" size={18} />
@@ -102,12 +105,22 @@
 			onclick={() => archiveStore.openModal('drop-file')}
 		>
 			<Icon name="folder" size={15} />
-			Open local tree
+			{t('nav.openLocalTree')}
 		</button>
+		<select
+			class="select lang-select desktop-only-flex"
+			aria-label={t('nav.language')}
+			value={i18n.locale}
+			onchange={(e) => i18n.setLocale(e.currentTarget.value as LocaleCode)}
+		>
+			{#each SUPPORTED_LOCALES as loc (loc.code)}
+				<option value={loc.code}>{loc.code.toUpperCase()}</option>
+			{/each}
+		</select>
 		<button
 			type="button"
 			class="icon-btn theme-toggle"
-			aria-label={archiveStore.theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+			aria-label={archiveStore.theme === 'light' ? t('nav.switchToDark') : t('nav.switchToLight')}
 			aria-pressed={archiveStore.theme === 'dark'}
 			onclick={() => archiveStore.toggleTheme()}
 		>
@@ -198,6 +211,15 @@
 		gap: 8px;
 		margin-left: auto;
 		flex: none;
+	}
+	.lang-select {
+		width: auto;
+		min-width: 58px;
+		height: 32px;
+		padding: 0 24px 0 8px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 500;
 	}
 
 	.theme-toggle {

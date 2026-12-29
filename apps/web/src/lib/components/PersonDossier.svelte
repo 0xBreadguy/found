@@ -7,6 +7,7 @@
 	import type { PersonProfile } from '$lib/engine';
 	import type { Place } from '@found/core/schema';
 	import { archiveStore } from '$lib/stores/archive.svelte';
+	import { t, tKinship } from '$lib/i18n/i18n.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
 	import {
 		EVENT_LABEL,
@@ -166,7 +167,7 @@
 				{#if sig}
 					<TierMark tier={sig.tier} size={11} label />
 				{:else}
-					<span class="kicker"><Icon name="lock" size={11} /> Protected record</span>
+					<span class="kicker"><Icon name="lock" size={11} /> {t('common.protectedRecord')}</span>
 				{/if}
 				<div class="head-tools">
 					<button
@@ -206,12 +207,12 @@
 			</div>
 			<p class="kin">
 				{#if isRoot}
-					<Icon name="target" size={13} /> Tree is viewed from this person
+					<Icon name="target" size={13} /> {t('dossier.viewedFrom')}
 				{:else if kinship?.found && rootPerson}
 					<Icon name="route" size={13} />
-					<span><strong>{kinship.label}</strong> of {personDisplayName(rootPerson)}</span>
+					<span><strong>{tKinship(kinship.label)}</strong> · {personDisplayName(rootPerson)}</span>
 				{:else if isProband}
-					<Icon name="home" size={13} /> Home person of this archive
+					<Icon name="home" size={13} /> {t('dossier.homePerson')}
 				{/if}
 			</p>
 			{#if !person.isRedactedPlaceholder}
@@ -224,11 +225,11 @@
 		<div class="actions">
 			<button type="button" class="btn btn--primary" disabled={isRoot && archiveStore.activeView === 'tree' && archiveStore.treeMode !== 'path'} onclick={() => ui.viewAs(person.id)}>
 				<Icon name="target" size={15} />
-				Re-root tree here
+				{t('dossier.rerootHere')}
 			</button>
 			<button type="button" class="btn" disabled={isProband} onclick={() => ui.pathToProband(person.id)}>
 				<Icon name="route" size={15} />
-				Find path to me
+				{t('dossier.findPathToMe')}
 			</button>
 		</div>
 	</div>

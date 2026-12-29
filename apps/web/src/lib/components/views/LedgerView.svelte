@@ -6,6 +6,7 @@
 	import TierMark from '../TierMark.svelte';
 	import type { LedgerSortField } from '$lib/engine';
 	import { archiveStore } from '$lib/stores/archive.svelte';
+	import { t, tGrade, tStatus } from '$lib/i18n/i18n.svelte';
 	import { ui } from '$lib/ui/ui.svelte';
 	import {
 		GRADE_LABEL,
@@ -104,7 +105,7 @@
 			>
 				<option value="">Any grade</option>
 				{#each GRADE_ORDER as grade (grade)}
-					<option value={grade}>{GRADE_LABEL[grade]}</option>
+					<option value={grade}>{tGrade(grade)}</option>
 				{/each}
 			</select>
 			<select
@@ -115,7 +116,7 @@
 			>
 				<option value="">Any status</option>
 				{#each STATUS_ORDER as status (status)}
-					<option value={status}>{STATUS_LABEL[status]}</option>
+					<option value={status}>{tStatus(status)}</option>
 				{/each}
 			</select>
 			<LineageSelect allLabel="Any branch" ariaLabel="Lineage or branch" />
@@ -136,7 +137,7 @@
 			</div>
 			{#if filtered}
 				<button type="button" class="btn btn--sm btn--ghost clear" onclick={clearAll}>
-					<Icon name="close" size={12} /> Clear
+					<Icon name="close" size={12} /> {t('common.clear')}
 				</button>
 			{/if}
 		</div>
@@ -201,7 +202,7 @@
 							{/if}
 						</td>
 						<td class="c-src num">{row.isRedactedPlaceholder ? '—' : row.sourceCount}</td>
-						<td class="c-status"><span class="status" data-status={row.researchStatus}>{row.isRedactedPlaceholder ? 'Protected' : STATUS_LABEL[row.researchStatus]}</span></td>
+						<td class="c-status"><span class="status" data-status={row.researchStatus}>{row.isRedactedPlaceholder ? t('common.protected') : tStatus(row.researchStatus)}</span></td>
 					</tr>
 				{:else}
 					<tr><td colspan="7" class="empty serif">No one matches these filters.</td></tr>

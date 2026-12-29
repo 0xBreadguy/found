@@ -3,20 +3,27 @@
  * external requests and a plain same-origin form POST to /api/auth/unlock.
  */
 
-export type GateNotice = "invalid_passcode" | "invalid_invite" | "rate_limited" | "misconfigured" | null;
+import { resolveLocale, translate, type LocaleCode, type MessageKey } from "../../src/lib/i18n";
 
-const NOTICES: Record<Exclude<GateNotice, null>, string> = {
-  invalid_passcode: "That passcode didn’t match. Check your invitation and try again.",
-  invalid_invite: "That invitation link is no longer valid. Enter the passcode instead.",
-  rate_limited: "Too many attempts. Wait a few minutes, then try again.",
-  misconfigured: "This archive is not available right now. Please let its owner know.",
-};
+export type GateNotice = "invalid_passcode" | "invalid_invite" | "rate_limited" | "misconfigured" | null;
 
 const GATE_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+}
+
+/** Resolves the gate page locale from `?lang=` query parameter or `Accept-Language` header. */
+export function detectGateLocale(request?: Request): LocaleCode {
+  if (!request) return "en";
+  try {
+    const param = new URL(request.url).searchParams.get("lang");
+    if (param) return resolveLocale(param);
+  } catch {
+    // Ignore malformed URLs
+  }
+  return resolveLocale(request.headers.get("Accept-Language"));
 }
 
 const STYLES = `
@@ -49,42 +56,52 @@ footer{margin-top:3.5rem;padding-top:1rem;border-top:1px solid var(--rule);font-
 `.trim();
 
 export function renderGatePage(
-  options: { next?: string; notice?: GateNotice; status?: number; headers?: Record<string, string> } = {},
+  options: {
+    next?: string;
+    notice?: GateNotice;
+    status?: number;
+    headers?: Record<string, string>;
+    lang?: string | null;
+  } = {},
 ): Response {
+  const locale = resolveLocale(options.lang);
+  const tr = (key: MessageKey) => translate(locale, key);
   const notice = options.notice ?? null;
   const locked = notice === "misconfigured";
-  const noticeHtml = notice ? `<p class="notice" id="notice" role="alert">${escapeHtml(NOTICES[notice])}</p>` : "";
+  const noticeHtml = notice
+    ? `<p class="notice" id="notice" role="alert">${escapeHtml(tr(`gate.notice.${notice}` as MessageKey))}</p>`
+    : "";
   const form = locked
     ? noticeHtml
     : `<form method="post" action="/api/auth/unlock" autocomplete="off">
 <input type="hidden" name="next" value="${escapeHtml(options.next ?? "/")}">
-<label for="passcode">Family passcode</label>
+<label for="passcode">${escapeHtml(tr("gate.passcodeLabel"))}</label>
 <div class="field">
 <input id="passcode" name="passcode" type="password" required autofocus autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="256"${notice ? ' aria-invalid="true" aria-describedby="notice"' : ""}>
-<button type="submit">Unlock <span aria-hidden="true">&rarr;</span></button>
+<button type="submit">${escapeHtml(tr("gate.unlock"))} <span aria-hidden="true">&rarr;</span></button>
 </div>
 ${noticeHtml}
 </form>`;
 
   const html = `<!doctype html>
-<html lang="en">
+<html lang="${locale}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="same-origin">
-<title>Private family archive</title>
+<title>${escapeHtml(tr("gate.title"))}</title>
 <link rel="icon" href="/favicon.svg">
 <style>${STYLES}</style>
 </head>
 <body>
 <main>
 <div class="rule"></div>
-<div class="eyebrow"><span>Found</span><span>Private archive</span></div>
-<h1>${locked ? "This archive is resting." : "A family archive, kept for family."}</h1>
-<p>${locked ? "It will be back once its owner finishes setting it up." : "Enter the passcode from your invitation to open the tree, the map and the stories behind them."}</p>
+<div class="eyebrow"><span>Found</span><span>${escapeHtml(tr("gate.eyebrow"))}</span></div>
+<h1>${escapeHtml(locked ? tr("gate.headingLocked") : tr("gate.heading"))}</h1>
+<p>${escapeHtml(locked ? tr("gate.bodyLocked") : tr("gate.body"))}</p>
 ${form}
-<footer>Shared by invitation only. Nothing here is indexed or public.</footer>
+<footer>${escapeHtml(tr("gate.footer"))}</footer>
 </main>
 </body>
 </html>`;

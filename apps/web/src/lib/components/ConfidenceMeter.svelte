@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { NodeConfidenceStrength } from '$lib/engine';
+	import { tGrade } from '$lib/i18n/i18n.svelte';
 
 	interface Props {
 		conf: NodeConfidenceStrength;
@@ -11,8 +12,9 @@
 
 	let { conf, variant = 'label', size = 'md', class: className = '' }: Props = $props();
 
+	const gradeLabel = $derived(tGrade(conf.epistemic));
 	const summary = $derived(
-		`${conf.tierLabel} — strength ${conf.bars} of 5, score ${conf.score}. ${conf.sourceCount} source${conf.sourceCount === 1 ? '' : 's'}, ${conf.mediaCount} evidence item${conf.mediaCount === 1 ? '' : 's'}${conf.hasContradictions ? ', has open contradictions' : ''}.`
+		`${gradeLabel} — strength ${conf.bars} of 5, score ${conf.score}. ${conf.sourceCount} source${conf.sourceCount === 1 ? '' : 's'}, ${conf.mediaCount} evidence item${conf.mediaCount === 1 ? '' : 's'}${conf.hasContradictions ? ', has open contradictions' : ''}.`
 	);
 </script>
 
@@ -31,7 +33,7 @@
 		<span class="score num">{conf.score}</span>
 	{/if}
 	{#if variant !== 'bars'}
-		<span class="grade">{conf.tierLabel}</span>
+		<span class="grade">{gradeLabel}</span>
 	{/if}
 	{#if variant === 'full'}
 		<span class="counts num">
