@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { EventKind } from '@found/core/schema';
 	import Icon from '../Icon.svelte';
+	import LineageSelect from '../LineageSelect.svelte';
 	import ConfidenceMeter from '../ConfidenceMeter.svelte';
 	import TierMark from '../TierMark.svelte';
 	import { computeTimelineBuckets, type TimelineItem } from '$lib/engine';
@@ -27,6 +28,8 @@
 	const filter = $derived({
 		yearRange: archiveStore.yearRange,
 		branch: archiveStore.branchFilter,
+		side: archiveStore.sideFilter,
+		lineageSides: archiveStore.lineageSides,
 		epistemic: archiveStore.epistemicFilter,
 		search: archiveStore.searchQuery
 	});
@@ -98,7 +101,14 @@
 	}
 
 	const hasFilters = $derived(
-		Boolean(archiveStore.yearRange || archiveStore.epistemicFilter || archiveStore.searchQuery.trim() || kinds.length)
+		Boolean(
+			archiveStore.yearRange ||
+				archiveStore.branchFilter ||
+				archiveStore.sideFilter ||
+				archiveStore.epistemicFilter ||
+				archiveStore.searchQuery.trim() ||
+				kinds.length
+		)
 	);
 </script>
 
@@ -135,6 +145,7 @@
 		{/if}
 
 		<div class="facets">
+			<LineageSelect class="lineage-select" allLabel="All branches" ariaLabel="Filter timeline by side or branch" />
 			{#each kindCounts as k (k.kind)}
 				<button type="button" class="chip" aria-pressed={kinds.includes(k.kind)} onclick={() => toggleKind(k.kind)}>
 					{EVENT_LABEL[k.kind]} <span class="num">{fmtInt(k.count)}</span>

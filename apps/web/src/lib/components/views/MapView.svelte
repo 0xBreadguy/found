@@ -4,6 +4,7 @@
 	import type { EpistemicGrade, PublicPerson } from '@found/core/schema';
 	import AtlasMapCanvas from '../AtlasMapCanvas.svelte';
 	import Icon from '../Icon.svelte';
+	import LineageSelect from '../LineageSelect.svelte';
 	import TierMark from '../TierMark.svelte';
 	import PersonLine from '../PersonLine.svelte';
 	import type { AtlasMapHandle, RankedCorridor } from '$lib/engine';
@@ -14,6 +15,7 @@
 		bubbleZoomScale,
 		buildPersonYearSpans,
 		countHiddenUndatedPeople,
+		matchesLineageSide,
 		matchesPersonYearRange
 	} from '$lib/engine';
 	import { archiveStore } from '$lib/stores/archive.svelte';
@@ -53,10 +55,13 @@
 	const matchingPeopleIds = $derived.by(() => {
 		const yearRange = archiveStore.yearRange;
 		const branchFilter = archiveStore.branchFilter?.trim().toLowerCase() || null;
+		const sideFilter = archiveStore.sideFilter;
+		const sides = archiveStore.lineageSides;
 		const epistemicFilter = archiveStore.epistemicFilter;
 		const ids = new Set<string>();
 		for (const person of bundle.people) {
 			if (branchFilter && (person.branch ?? '').trim().toLowerCase() !== branchFilter) continue;
+			if (sideFilter && !matchesLineageSide(person.id, sideFilter, sides)) continue;
 			if (epistemicFilter && person.epistemic !== epistemicFilter) continue;
 			if (yearRange && !matchesPersonYearRange(personSpans.get(person.id), yearRange)) continue;
 			ids.add(person.id);
@@ -407,11 +412,14 @@
 	const notablePlaces = $derived.by<NotablePlace[]>(() => {
 		const groups = new Map<string, NotablePlace>();
 		const branchFilter = archiveStore.branchFilter?.trim().toLowerCase() || null;
+		const sideFilter = archiveStore.sideFilter;
+		const sides = archiveStore.lineageSides;
 		const epistemicFilter = archiveStore.epistemicFilter;
 		const yearRange = archiveStore.yearRange;
 		const nodes = [...(sig?.byTier.tier1 ?? []), ...(sig?.byTier.tier2 ?? [])];
 		for (const node of nodes) {
 			if (branchFilter && (node.person.branch ?? '').trim().toLowerCase() !== branchFilter) continue;
+			if (sideFilter && !matchesLineageSide(node.person.id, sideFilter, sides)) continue;
 			if (epistemicFilter && node.person.epistemic !== epistemicFilter) continue;
 			if (yearRange && !matchesPersonYearRange(personSpans.get(node.person.id), yearRange)) continue;
 			const placeId = node.person.birthPlaceId ?? node.person.deathPlaceId;
@@ -858,6 +866,8 @@
 			filters={{
 				yearRange: archiveStore.yearRange,
 				branch: archiveStore.branchFilter,
+				side: archiveStore.sideFilter,
+				lineageSides: archiveStore.lineageSides,
 				epistemic: archiveStore.epistemicFilter,
 				selectedPersonId: archiveStore.selectedPersonId,
 				selectedPlaceId: archiveStore.selectedPlaceId,
@@ -1121,19 +1131,10 @@
 				</button>
 			{/each}
 		</div>
-		{#if archiveStore.availableBranches.length > 0}
+		{#if archiveStore.availableSides.length > 0 || archiveStore.availableBranches.length > 0}
 			<label class="field branch-field">
-				<span class="panel-label">Branch</span>
-				<select
-					class="select"
-					value={archiveStore.branchFilter ?? ''}
-					onchange={(e) => archiveStore.setBranchFilter(e.currentTarget.value || null)}
-				>
-					<option value="">All branches</option>
-					{#each archiveStore.availableBranches as branch (branch)}
-						<option value={branch}>{branch}</option>
-					{/each}
-				</select>
+				<span class="panel-label">Lineage</span>
+				<LineageSelect allLabel="All branches" ariaLabel="Lineage or branch" />
 			</label>
 		{/if}
 	</div>

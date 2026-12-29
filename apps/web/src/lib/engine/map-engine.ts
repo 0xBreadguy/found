@@ -13,6 +13,12 @@ import type {
 } from '@found/core/schema';
 import { buildPersonYearSpans, matchesPersonYearRange } from './person-spans';
 import {
+	computeLineageSides,
+	matchesLineageSide,
+	type LineageSide,
+	type LineageSideIndex
+} from './lineage-sides';
+import {
 	MIN_COARSE_CORE_RADIUS,
 	MIN_COARSE_NODE_RADIUS,
 	MIN_PRECISE_NODE_RADIUS,
@@ -35,6 +41,9 @@ export type AtlasMapProjection = 'globe' | 'mercator';
 export interface AtlasMapFilters {
 	yearRange?: [number, number] | null;
 	branch?: string | null;
+	side?: LineageSide | null;
+	sideRootPersonId?: string;
+	lineageSides?: LineageSideIndex | null;
 	epistemic?: EpistemicGrade | null;
 	selectedPersonId?: string | null;
 	selectedPlaceId?: string | null;
@@ -667,6 +676,10 @@ function buildFilteredMapGeoJson(
 } {
 	const yearRange = filters.yearRange ?? null;
 	const branchFilter = filters.branch?.trim().toLowerCase() || null;
+	const sideFilter = filters.side ?? null;
+	const sides = sideFilter
+		? (filters.lineageSides ?? computeLineageSides(bundle, filters.sideRootPersonId))
+		: null;
 	const epistemicFilter = filters.epistemic ?? null;
 	const selectedPersonId = filters.selectedPersonId ?? null;
 	const selectedPlaceId = filters.selectedPlaceId ?? null;
@@ -678,6 +691,7 @@ function buildFilteredMapGeoJson(
 	const matchingPeople = new Map<string, EpistemicGrade>();
 	for (const person of bundle.people) {
 		if (branchFilter && (person.branch ?? '').trim().toLowerCase() !== branchFilter) continue;
+		if (sideFilter && !matchesLineageSide(person.id, sideFilter, sides)) continue;
 		if (epistemicFilter && person.epistemic !== epistemicFilter) continue;
 		if (yearRange && !matchesPersonYearRange(personSpans?.get(person.id), yearRange)) continue;
 		matchingPeople.set(person.id, person.epistemic);
@@ -764,7 +778,7 @@ function buildFilteredMapGeoJson(
 		}
 	}
 
-	const hasActiveFilters = Boolean(yearRange || branchFilter || epistemicFilter);
+	const hasActiveFilters = Boolean(yearRange || branchFilter || sideFilter || epistemicFilter);
 
 	const placeFeatures: GeoJSON.Feature<GeoJSON.Point>[] = [];
 	const selectedPlaceFeatures: GeoJSON.Feature<GeoJSON.Point>[] = [];

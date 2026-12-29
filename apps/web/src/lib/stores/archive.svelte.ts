@@ -50,7 +50,10 @@ import {
 	type TreeLayoutResult,
 	type TreeOrientation,
 	type TreePerspective,
-	computeEvidenceView
+	computeEvidenceView,
+	computeLineageSides,
+	type LineageSide,
+	type LineageSideIndex
 } from '$lib/engine';
 import { withAncestralLines } from '$lib/ui/lines';
 
@@ -181,6 +184,7 @@ export class ArchiveStore {
 	searchQuery = $state<string>('');
 	yearRange = $state<[number, number] | null>(null);
 	branchFilter = $state<string | null>(null);
+	sideFilter = $state<LineageSide | null>(null);
 	epistemicFilter = $state<EpistemicGrade | null>(null);
 	statusFilter = $state<ResearchStatus | null>(null);
 	ledgerSortBy = $state<LedgerSortField>('generation');
@@ -214,6 +218,21 @@ export class ArchiveStore {
 		this.bundle ? computeSignificanceHierarchy(this.bundle) : null
 	);
 
+	readonly lineageSides = $derived<LineageSideIndex | null>(
+		this.bundle
+			? computeLineageSides(this.bundle, this.perspectiveRootId || this.bundle.probandId)
+			: null
+	);
+
+	readonly availableSides = $derived.by<LineageSide[]>(() => {
+		const sides = this.lineageSides;
+		if (!sides) return [];
+		const out: LineageSide[] = [];
+		if (sides.paternalIds.size > 0) out.push('paternal');
+		if (sides.maternalIds.size > 0) out.push('maternal');
+		return out;
+	});
+
 	readonly timeline = $derived<{
 		centuries: TimelineCenturyBucket[];
 		undated: TimelineItem[];
@@ -223,6 +242,8 @@ export class ArchiveStore {
 			? computeTimelineBuckets(this.bundle, {
 					yearRange: this.yearRange,
 					branch: this.branchFilter,
+					side: this.sideFilter,
+					lineageSides: this.lineageSides,
 					epistemic: this.epistemicFilter,
 					search: this.searchQuery
 				})
@@ -234,7 +255,9 @@ export class ArchiveStore {
 			? computeRankedCorridors(this.bundle, {
 					yearRange: this.yearRange,
 					branch: this.branchFilter,
-					epistemic: this.epistemicFilter
+					epistemic: this.epistemicFilter,
+					side: this.sideFilter,
+					lineageSides: this.lineageSides
 				})
 			: []
 	);
@@ -245,7 +268,11 @@ export class ArchiveStore {
 
 	readonly mysteriesView = $derived<MysteriesViewModel | null>(
 		this.bundle
-			? computeMysteriesView(this.bundle, { branch: this.branchFilter })
+			? computeMysteriesView(this.bundle, {
+					branch: this.branchFilter,
+					side: this.sideFilter,
+					lineageSides: this.lineageSides
+				})
 			: null
 	);
 
@@ -263,6 +290,8 @@ export class ArchiveStore {
 			? computeLedgerRows(this.bundle, {
 					search: this.searchQuery,
 					branch: this.branchFilter,
+					side: this.sideFilter,
+					lineageSides: this.lineageSides,
 					epistemic: this.epistemicFilter,
 					status: this.statusFilter,
 					yearRange: this.yearRange,
@@ -448,6 +477,7 @@ export class ArchiveStore {
 				searchQuery: this.searchQuery,
 				yearRange: this.yearRange,
 				branchFilter: this.branchFilter,
+				sideFilter: this.sideFilter,
 				epistemicFilter: this.epistemicFilter
 			}
 		}));
@@ -636,6 +666,14 @@ export class ArchiveStore {
 	setPerspectiveRoot(personId: string): void {
 		if (!this.bundle?.people.some((p) => p.id === personId)) return;
 		this.perspectiveRootId = personId;
+		if (this.sideFilter) {
+			const nextSides = computeLineageSides(this.bundle, personId);
+			const nextCount =
+				this.sideFilter === 'paternal'
+					? nextSides.paternalIds.size
+					: nextSides.maternalIds.size;
+			if (nextCount === 0) this.sideFilter = null;
+		}
 		this.syncUrl();
 	}
 
@@ -683,6 +721,12 @@ export class ArchiveStore {
 
 	setBranchFilter(branch: string | null): void {
 		this.branchFilter = branch;
+		if (branch) this.sideFilter = null;
+	}
+
+	setSideFilter(side: LineageSide | null): void {
+		this.sideFilter = side;
+		if (side) this.branchFilter = null;
 	}
 
 	setEpistemicFilter(grade: EpistemicGrade | null): void {
@@ -697,6 +741,7 @@ export class ArchiveStore {
 		this.searchQuery = '';
 		this.yearRange = null;
 		this.branchFilter = null;
+		this.sideFilter = null;
 		this.epistemicFilter = null;
 		this.statusFilter = null;
 	}
