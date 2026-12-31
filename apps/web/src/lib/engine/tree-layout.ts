@@ -6,7 +6,7 @@ import type {
 	RelationshipKind
 } from '@found/core/schema';
 
-export type TreePerspective = 'pedigree' | 'descendant' | 'hourglass' | 'fan' | 'path';
+export type TreePerspective = 'pedigree' | 'descendant' | 'hourglass' | 'fan' | 'path' | 'lines';
 export type TreeOrientation = 'horizontal' | 'vertical';
 export type SemanticZoomTier = 'detail' | 'compact' | 'galaxy';
 
@@ -810,7 +810,7 @@ export function computeTreeLayout(
 			? bundle.probandId
 			: (bundle.people[0]?.id ?? '');
 
-	if (!fallbackRootId || !index.personMap.has(fallbackRootId)) {
+	if (!fallbackRootId || !index.personMap.has(fallbackRootId) || options.perspective === 'lines') {
 		return {
 			perspective: options.perspective,
 			orientation,

@@ -5,10 +5,14 @@
 	import ConfidenceMeter from '../ConfidenceMeter.svelte';
 	import TierMark from '../TierMark.svelte';
 	import PersonPicker from '../PersonPicker.svelte';
+	import StraightLinesPanel from './StraightLinesPanel.svelte';
 	import {
+		computeStraightLines,
 		computeTreeLayout,
 		getSemanticZoomTier,
 		type NodeConfidenceStrength,
+		type StraightLinesDirection,
+		type StraightLinesResult,
 		type TreeDisplayEdge,
 		type TreeDisplayNode,
 		type TreeLayoutResult,
@@ -47,6 +51,7 @@
 		{ id: 'pedigree', labelKey: 'tree.mode.pedigree', shortKey: 'tree.mode.pedigree', icon: 'tree' },
 		{ id: 'descendant', labelKey: 'tree.mode.descendant', shortKey: 'tree.mode.descendantShort', icon: 'users' },
 		{ id: 'fan', labelKey: 'tree.mode.fan', shortKey: 'tree.mode.fanShort', icon: 'fan' },
+		{ id: 'lines', labelKey: 'tree.mode.lines', shortKey: 'tree.mode.linesShort', icon: 'list' },
 		{ id: 'path', labelKey: 'tree.mode.path', shortKey: 'tree.mode.pathShort', icon: 'route' }
 	];
 
@@ -67,6 +72,9 @@
 	let dragging = $state(false);
 	let notablesOpen = $state(!ui.isMobile);
 	let picker = $state<null | 'root' | 'target'>(null);
+	let linesDirection = $state<StraightLinesDirection>('ancestors');
+	let selectedLineId = $state<string | null>(null);
+	let linesLimit = $state(500);
 
 	const STORE_DEPTH = 8;
 	const FAN_CORE_DEPTH = 7;
@@ -74,7 +82,11 @@
 	let autoDepth = $state(4);
 	let autoResolved = $state(false);
 
-	const rectMode = $derived(archiveStore.treeMode !== 'fan' && archiveStore.treeMode !== 'path');
+	const rectMode = $derived(
+		archiveStore.treeMode !== 'fan' &&
+			archiveStore.treeMode !== 'path' &&
+			archiveStore.treeMode !== 'lines'
+	);
 	const effectiveDepth = $derived(
 		depth === 'auto'
 			? rectMode
@@ -106,7 +118,47 @@
 	const mode = $derived(layout.perspective);
 	const isFan = $derived(mode === 'fan');
 	const isPath = $derived(mode === 'path');
+	const isLines = $derived(mode === 'lines');
 	const vertical = $derived(layout.orientation === 'vertical' && !isFan);
+
+	const straightLines = $derived.by<StraightLinesResult | null>(() => {
+		if (!isLines) return null;
+		return computeStraightLines(bundle, {
+			rootPersonId: rootId,
+			direction: linesDirection,
+			maxLines: linesLimit,
+			branch: archiveStore.branchFilter,
+			side: archiveStore.sideFilter,
+			lineageSides: archiveStore.lineageSides,
+			yearRange: archiveStore.yearRange,
+			epistemic: archiveStore.epistemicFilter
+		});
+	});
+
+	$effect(() => {
+		void rootId;
+		void linesDirection;
+		void archiveStore.branchFilter;
+		void archiveStore.sideFilter;
+		void archiveStore.yearRange;
+		void archiveStore.epistemicFilter;
+		linesLimit = 500;
+	});
+
+	const activeStraightLine = $derived.by(() => {
+		if (!straightLines || straightLines.lines.length === 0) return null;
+		if (selectedLineId) {
+			const hit = straightLines.lines.find((l) => l.id === selectedLineId);
+			if (hit) return hit;
+		}
+		return straightLines.lines[0] ?? null;
+	});
+
+	const nearestFrontierGen = $derived.by<number | null>(() => {
+		if (!straightLines || linesDirection !== 'ancestors') return null;
+		const hit = straightLines.lines.find((l) => l.missingParent !== null);
+		return hit ? hit.generations : null;
+	});
 	const zoomTier = $derived(getSemanticZoomTier(cam.k));
 	const pathTarget = $derived(
 		isPath ? personById(layout.relationshipPath?.toPersonId ?? archiveStore.pathTargetPersonId) : undefined
@@ -219,7 +271,17 @@
 	});
 
 	const nodeByOcc = $derived(new Map(layout.nodes.map((n) => [n.occurrenceId, n])));
-	const inView = $derived(new Set(layout.nodes.map((n) => n.personId)));
+	const inView = $derived.by(() => {
+		if (isLines) {
+			const ids = new Set<string>();
+			for (const line of straightLines?.lines ?? []) {
+				for (const pid of line.personIds) ids.add(pid);
+			}
+			return ids;
+		}
+		return new Set(layout.nodes.map((n) => n.personId));
+	});
+	const activeLinePeople = $derived(new Set(activeStraightLine?.personIds ?? []));
 	const rootNode = $derived(layout.nodes.find((n) => n.side === 'root') ?? layout.nodes[0]);
 
 	// --- Edges ---
@@ -618,6 +680,7 @@
 	}
 
 	const leftInset = $derived(!ui.isMobile && notablesOpen ? 304 : 20);
+	const linesLeftInset = $derived(!ui.isMobile && notablesOpen ? 296 : 0);
 	// Room for the "+N ancestors" chips that hang off the outermost column.
 	const rightInset = $derived(ui.isMobile ? 20 : 84);
 	const PAD_TOP = 52;
@@ -765,6 +828,14 @@
 	}
 
 	function jumpTo(personId: string, open = true) {
+		if (isLines && straightLines) {
+			if (!activeLinePeople.has(personId)) {
+				const match = straightLines.lines.find((l) => l.personIds.includes(personId));
+				if (match) selectedLineId = match.id;
+			}
+			if (open) ui.openPerson(personId);
+			return;
+		}
 		const occ = layout.occurrenceByPersonId[personId]?.[0];
 		const node = occ ? nodeByOcc.get(occ) : undefined;
 		if (open) ui.openPerson(personId);
@@ -821,7 +892,7 @@
 		untrack(() => {
 			const resized = lastStage.w !== 0 && (Math.abs(lastStage.w - w) > 2 || Math.abs(lastStage.h - h) > 2);
 			lastStage = { w, h };
-			if (isPath) return;
+			if (isPath || isLines) return;
 			if (resized && !userMoved) {
 				moveTo(homeCamera(), true, 350);
 				return;
@@ -1007,6 +1078,7 @@
 	}
 
 	function onStageKey(event: KeyboardEvent) {
+		if (isPath || isLines) return;
 		if ((event.target as HTMLElement).closest('input, select, textarea')) return;
 		const step = 80;
 		if (event.key === '+' || event.key === '=') zoomStep(1.3);
@@ -1136,18 +1208,19 @@
 			{/if}
 		</div>
 
-		<div class={['tool-group', isPath && 'tool-group--path']}>
-			<button
-				type="button"
-				class={['icon-btn icon-btn--line orient-btn', isFan && 'orient-btn--disabled']}
-				disabled={isFan || isPath}
-				title={vertical ? 'Lay out left to right' : 'Lay out bottom to top'}
-				aria-label="Toggle tree orientation"
-				onclick={() => archiveStore.setTreeOrientation(vertical ? 'horizontal' : 'vertical')}
-			>
-				<Icon name="rotate" size={15} />
-			</button>
-			{#if !isPath}
+		<div class={['tool-group', (isPath || isLines) && 'tool-group--path']}>
+			{#if rectMode}
+				<button
+					type="button"
+					class="icon-btn icon-btn--line orient-btn"
+					title={vertical ? 'Lay out left to right' : 'Lay out bottom to top'}
+					aria-label="Toggle tree orientation"
+					onclick={() => archiveStore.setTreeOrientation(vertical ? 'horizontal' : 'vertical')}
+				>
+					<Icon name="rotate" size={15} />
+				</button>
+			{/if}
+			{#if !isPath && !isLines}
 				<label class="depth">
 					<span class="sr-only">Generations shown</span>
 					<select
@@ -1187,19 +1260,30 @@
 		</div>
 
 		<div class="stats num" aria-live="polite">
-			<span>{fmtInt(layout.nodes.length)} nodes</span>
-			{#if !isPath}
-				<span>+{layout.maxGenerationUp}{#if layout.maxGenerationDown > 0}/−{layout.maxGenerationDown}{/if} gen</span>
-			{/if}
-			{#if axisHasSlots && completeTo.full > 0}
-				<span title={completeTo.title}>{completeTo.label}</span>
-			{/if}
-			{#if layout.repeatOccurrenceCount > 0}
-				<span title="The same ancestor reached by more than one line (pedigree collapse)">
-					{layout.repeatOccurrenceCount} repeat
+			{#if isLines && straightLines}
+				<span>
+					{straightLines.lines.length === 1
+						? t('tree.lines.countOne')
+						: t('tree.lines.count', { count: fmtInt(straightLines.lines.length) })}
 				</span>
+				{#if nearestFrontierGen !== null}
+					<span>{t('tree.lines.nearestGap', { gen: nearestFrontierGen })}</span>
+				{/if}
+			{:else}
+				<span>{fmtInt(layout.nodes.length)} nodes</span>
+				{#if !isPath}
+					<span>+{layout.maxGenerationUp}{#if layout.maxGenerationDown > 0}/−{layout.maxGenerationDown}{/if} gen</span>
+				{/if}
+				{#if axisHasSlots && completeTo.full > 0}
+					<span title={completeTo.title}>{completeTo.label}</span>
+				{/if}
+				{#if layout.repeatOccurrenceCount > 0}
+					<span title="The same ancestor reached by more than one line (pedigree collapse)">
+						{layout.repeatOccurrenceCount} repeat
+					</span>
+				{/if}
+				<span class="tag">{zoomTier}</span>
 			{/if}
-			<span class="tag">{zoomTier}</span>
 		</div>
 	</div>
 
@@ -1321,6 +1405,21 @@
 					{/each}
 				</ol>
 			</div>
+		{:else if isLines && straightLines}
+			<StraightLinesPanel
+				result={straightLines}
+				direction={linesDirection}
+				selectedLine={activeStraightLine}
+				{rootPerson}
+				leftInset={linesLeftInset}
+				onDirectionChange={(nextDir) => {
+					linesDirection = nextDir;
+					selectedLineId = null;
+				}}
+				onSelectLine={(id) => (selectedLineId = id)}
+				onLoadMore={() => (linesLimit += 500)}
+				onViewAs={viewAs}
+			/>
 		{:else}
 		<svg class="links" width={stageW} height={stageH} aria-hidden={!isFan}>
 			<g transform="translate({cam.x} {cam.y}) scale({cam.k})">
@@ -1604,13 +1703,19 @@
 
 		<!-- Notables rail: the significance hierarchy as a jump list -->
 		{#if notablesOpen && !ui.isMobile}
-			<aside class="notables float scroll-y" data-no-pan aria-label="Notable people" in:fadeIn={{ duration: 200 }} out:fadeOut>
+			<aside
+				class={['notables float scroll-y', isLines && 'notables--lines']}
+				data-no-pan
+				aria-label="Notable people"
+				in:fadeIn={{ duration: 200 }}
+				out:fadeOut
+			>
 				{@render notablesBody()}
 			</aside>
 		{/if}
 
 		<!-- Camera controls & minimap -->
-		{#if !isPath}
+		{#if !isPath && !isLines}
 		<div class="controls" data-no-pan>
 			<div class="zoom float">
 				<button type="button" class="icon-btn" aria-label="Zoom in" onclick={() => zoomStep(1.4)}><Icon name="plus" size={15} /></button>
@@ -1662,6 +1767,7 @@
 		{/if}
 
 		<!-- Legend -->
+		{#if !isLines}
 		<div class="legend float" data-no-pan>
 			<span class="legend-group">
 				<span class="kicker">Ink · confidence</span>
@@ -1680,6 +1786,7 @@
 				</span>
 			</span>
 		</div>
+		{/if}
 	</div>
 </div>
 
@@ -1729,7 +1836,9 @@
 				<ConfidenceMeter {conf} variant="bars" size="sm" />
 			</span>
 		</button>
-		{#if inView.has(person.id)}
+		{#if isLines && activeLinePeople.has(person.id)}
+			<span class="rail-here num" title={t('tree.lines.onLine')}>{t('tree.lines.onLine')}</span>
+		{:else if inView.has(person.id)}
 			<span class="rail-here num" title="In the current view">in view</span>
 		{:else if person.id !== rootId}
 			<button
@@ -1796,12 +1905,18 @@
 	.mode-short {
 		display: none;
 	}
+	.modes {
+		flex: none;
+	}
 	.perspective,
 	.tool-group {
 		display: flex;
 		align-items: center;
 		gap: 6px;
 		min-width: 0;
+	}
+	.tool-group {
+		flex: none;
 	}
 	.perspective {
 		padding-left: 12px;
@@ -2820,6 +2935,11 @@
 		padding: 14px 8px 8px 14px;
 		cursor: default;
 	}
+	.notables--lines {
+		top: 12px;
+		bottom: 12px;
+		max-height: calc(100% - 24px);
+	}
 	.rail-head {
 		padding-right: 6px;
 	}
@@ -3066,7 +3186,7 @@
 		}
 	}
 
-	@container (max-width: 1320px) {
+	@container (max-width: 1540px) {
 		.mode-full {
 			display: none;
 		}
@@ -3077,7 +3197,7 @@
 			display: none;
 		}
 	}
-	@container (max-width: 1120px) {
+	@container (max-width: 1340px) {
 		.stats span:not(.tag):not(:first-child) {
 			display: none;
 		}
@@ -3085,7 +3205,7 @@
 			max-width: 190px;
 		}
 	}
-	@container (max-width: 1000px) {
+	@container (max-width: 1180px) {
 		.stats {
 			display: none;
 		}
@@ -3118,7 +3238,7 @@
 			display: none;
 		}
 		.perspective {
-			flex: 1 1 100%;
+			flex: 1 1 auto;
 			padding-left: 0;
 			border-left: 0;
 		}
@@ -3128,8 +3248,8 @@
 		.persp-btn {
 			width: 100%;
 			max-width: none;
-			min-height: 36px;
-			height: 36px;
+			min-height: 40px;
+			height: 40px;
 			justify-content: flex-start;
 		}
 		.persp-btn :global(svg:last-child) {
@@ -3139,17 +3259,16 @@
 			width: 100%;
 			gap: 6px;
 		}
+		.tool-group--path {
+			width: auto;
+		}
 		.tool-group .btn,
 		.tool-group .icon-btn {
-			min-height: 36px;
-			height: 36px;
+			min-height: 40px;
+			height: 40px;
 		}
 		.tool-group .icon-btn {
-			width: 36px;
-		}
-		.orient-btn--disabled,
-		.tool-group--path .orient-btn {
-			display: none;
+			width: 40px;
 		}
 		.depth {
 			display: flex;
@@ -3159,8 +3278,8 @@
 		.depth-select {
 			width: 100%;
 			max-width: none;
-			height: 36px;
-			font-size: 13px;
+			height: 44px;
+			font-size: 16px;
 		}
 		.depth-all {
 			flex: none;
