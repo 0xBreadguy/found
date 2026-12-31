@@ -7,9 +7,11 @@
 	import PersonPicker from '../PersonPicker.svelte';
 	import StraightLinesPanel from './StraightLinesPanel.svelte';
 	import {
+		computeFanLabelLayout,
 		computeStraightLines,
 		computeTreeLayout,
 		getSemanticZoomTier,
+		type FanLabelInput,
 		type NodeConfidenceStrength,
 		type StraightLinesDirection,
 		type StraightLinesResult,
@@ -382,13 +384,13 @@
 			const r = fan.outerRadius;
 			return `M0 ${-r}A${r} ${r} 0 1 1 0 ${r}A${r} ${r} 0 1 1 0 ${-r}Z`;
 		}
+		const ro = fan.outerRadius;
+		const ri = fan.innerRadius;
 		const large = fan.endAngle - fan.startAngle > Math.PI ? 1 : 0;
 		const c0 = Math.cos(fan.startAngle);
 		const s0 = Math.sin(fan.startAngle);
 		const c1 = Math.cos(fan.endAngle);
 		const s1 = Math.sin(fan.endAngle);
-		const ro = fan.outerRadius;
-		const ri = fan.innerRadius;
 		return `M${c0 * ro} ${s0 * ro}A${ro} ${ro} 0 ${large} 1 ${c1 * ro} ${s1 * ro}L${c1 * ri} ${s1 * ri}A${ri} ${ri} 0 ${large} 0 ${c0 * ri} ${s0 * ri}Z`;
 	}
 
@@ -408,49 +410,23 @@
 
 	const fanLabels = $derived.by(() => {
 		if (!isFan) return [];
-		const k = labelK;
-		const out: Array<{ id: string; text: string; transform: string; dark: boolean; tier: Tier | null }> = [];
+		const inputs: FanLabelInput[] = [];
 		for (const v of vnodes) {
-			const fan = v.node.fan;
-			if (!fan) continue;
-			if (fan.innerRadius <= 0) continue;
-			const midR = (fan.innerRadius + fan.outerRadius) / 2;
-			const arc = (fan.endAngle - fan.startAngle) * midR * k;
-			const ring = (fan.outerRadius - fan.innerRadius) * k;
-			const full = v.name;
-			const short = shortName(v.node.person.displayName, 13);
-			const widthOf = (s: string) => s.length * 6.1 + 6;
-			let text = '';
-			let tangential = false;
-			if (ring >= 16 && arc >= widthOf(full)) {
-				text = full;
-				tangential = true;
-			} else if (ring >= 16 && arc >= widthOf(short)) {
-				text = short;
-				tangential = true;
-			} else if (arc >= 12 && ring >= widthOf(short)) {
-				text = short;
-			} else {
-				continue;
-			}
-			let deg = (fan.midAngle * 180) / Math.PI;
-			if (tangential) {
-				deg += 90;
-				const norm = ((deg % 360) + 360) % 360;
-				if (norm > 90 && norm < 270) deg += 180;
-			} else {
-				const norm = ((deg % 360) + 360) % 360;
-				if (norm > 90 && norm < 270) deg += 180;
-			}
-			out.push({
+			if (!v.node.fan || v.node.fan.innerRadius <= 0) continue;
+			inputs.push({
 				id: v.id,
-				text,
-				transform: `translate(${v.node.x} ${v.node.y}) rotate(${deg}) scale(${1 / k})`,
+				fan: v.node.fan,
+				x: v.node.x,
+				y: v.node.y,
+				fullName: v.name,
+				shortName: v.node.person.isRedactedPlaceholder
+					? t('common.protected')
+					: shortName(v.node.person.displayName, 13),
 				dark: v.tier === 1 || v.conf.bars >= 4,
-				tier: v.tier
+				isMarquee: v.tier === 1
 			});
 		}
-		return out;
+		return computeFanLabelLayout(inputs, labelK);
 	});
 
 	const fanRings = $derived.by(() => {
@@ -1424,6 +1400,13 @@
 		<svg class="links" width={stageW} height={stageH} aria-hidden={!isFan}>
 			<g transform="translate({cam.x} {cam.y}) scale({cam.k})">
 				{#if isFan}
+					<defs>
+						{#each fanLabels as label, idx (label.id)}
+							{#if label.mode === 'curved' && label.arcPath}
+								<path id="fan-arc-{idx}" d={label.arcPath} />
+							{/if}
+						{/each}
+					</defs>
 					{#each fanRings as ring (ring.gen)}
 						<circle class="fan-ring" r={ring.r} />
 					{/each}
@@ -1461,13 +1444,25 @@
 							<path class="slice-ring" d={slicePath(v.node)} />
 						{/if}
 					{/each}
-					{#each fanLabels as label (label.id)}
-						<text
-							class={['fan-label', label.dark && 'dark', label.tier === 1 && 'marquee']}
-							transform={label.transform}
-							text-anchor="middle"
-							dominant-baseline="central"
-						>{label.text}</text>
+					{#each fanLabels as label, idx (label.id)}
+						{#if label.mode === 'curved' && label.arcPath}
+							<text
+								class={['fan-label', label.dark && 'dark', label.isMarquee && 'marquee']}
+								style:font-size="{label.fontSizeWorld}px"
+								dominant-baseline="central"
+							>
+								<textPath href="#fan-arc-{idx}" startOffset="50%" text-anchor="middle">
+									{label.text}
+								</textPath>
+							</text>
+						{:else}
+							<text
+								class={['fan-label', label.dark && 'dark', label.isMarquee && 'marquee']}
+								transform={label.transform}
+								text-anchor="middle"
+								dominant-baseline="central"
+							>{label.text}</text>
+						{/if}
 					{/each}
 					{#if rootNode && (rootNode.fan?.outerRadius ?? 0) * 2 * cam.k >= 96}
 						<text class="fan-root" transform="scale({1 / Math.max(cam.k, 0.3)})" text-anchor="middle" dominant-baseline="central">
@@ -1475,12 +1470,15 @@
 						</text>
 					{/if}
 					{#each cam.k >= 0.4 ? fanRings : [] as ring (ring.gen)}
-						<text
-							class="fan-gen"
-							transform="translate(0 {-ring.r + 6 / cam.k}) scale({1 / cam.k})"
-							text-anchor="middle"
-							dominant-baseline="hanging"
-						>{ring.label}</text>
+						<g class="fan-gen-chip" transform="translate(0 {-ring.r + 3 / cam.k}) scale({1 / cam.k})">
+							<rect x="-15" y="-1" width="30" height="14" rx="3" />
+							<text
+								class="fan-gen"
+								y="6"
+								text-anchor="middle"
+								dominant-baseline="central"
+							>{ring.label}</text>
+						</g>
 					{/each}
 				{:else}
 					{#each edges as edge (edge.id)}
@@ -2541,15 +2539,21 @@
 		fill: var(--ink);
 		pointer-events: none;
 	}
+	.fan-gen-chip {
+		pointer-events: none;
+	}
+	.fan-gen-chip rect {
+		fill: color-mix(in oklch, var(--paper) 92%, transparent);
+		stroke: var(--line);
+		stroke-width: 0.8;
+	}
 	.fan-gen {
 		font-family: var(--font-mono);
 		font-size: 9px;
-		letter-spacing: 0.06em;
-		fill: var(--ink-3);
+		font-weight: 500;
+		letter-spacing: 0.05em;
+		fill: var(--ink-2);
 		pointer-events: none;
-		paint-order: stroke;
-		stroke: var(--paper);
-		stroke-width: 3px;
 	}
 
 	/* --- Generation ruler --- */
