@@ -99,7 +99,8 @@ const VALID_TREE_MODES = new Set<TreePerspective>([
 	'hourglass',
 	'descendant',
 	'fan',
-	'path'
+	'path',
+	'lines'
 ]);
 
 /**

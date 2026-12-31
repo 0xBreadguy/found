@@ -6,7 +6,7 @@ import type {
 	RelationshipKind
 } from '@found/core/schema';
 
-export type TreePerspective = 'pedigree' | 'descendant' | 'hourglass' | 'fan' | 'path';
+export type TreePerspective = 'pedigree' | 'descendant' | 'hourglass' | 'fan' | 'path' | 'lines';
 export type TreeOrientation = 'horizontal' | 'vertical';
 export type SemanticZoomTier = 'detail' | 'compact' | 'galaxy';
 
@@ -18,6 +18,36 @@ export interface FanGeometry {
 	midAngle: number;
 	slotIndex: number;
 	slotCount: number;
+	/** Number of terminal known lines in this ancestor's subtree (populated on deep proportional fans). */
+	knownLines?: number;
+	/** True when angular spans are allocated proportionally by known lines (depth > 7). */
+	proportional?: boolean;
+}
+
+/** Fans of up to 7 generations keep classical equal 2^gen angular slots. */
+export const FAN_EQUAL_SLOT_MAX_GEN = 7;
+
+export interface FanLabelInput {
+	id: string;
+	fan: FanGeometry;
+	x: number;
+	y: number;
+	fullName: string;
+	shortName: string;
+	dark: boolean;
+	isMarquee: boolean;
+}
+
+export interface FanLabelPlacement {
+	id: string;
+	text: string;
+	mode: 'curved' | 'tangential' | 'radial';
+	arcPath?: string;
+	fontSizeWorld?: number;
+	transform?: string;
+	uprightReversed?: boolean;
+	dark: boolean;
+	isMarquee: boolean;
 }
 
 export interface TreeDisplayNode {
@@ -276,6 +306,118 @@ function buildGraphIndex(bundle: PublishedBundle): GraphIndex {
 	}
 
 	return { personMap, parentsByChild, childrenByParent, spousesByPerson };
+}
+
+/**
+ * Builds an SVG circular arc path along a fan slice's mid-radius for `<textPath>`,
+ * reversing sweep direction in the bottom semicircle so curved names always read
+ * upright left-to-right.
+ */
+export function buildFanArcTextPath(
+	fan: FanGeometry,
+	padAngle = 0
+): { d: string; reversed: boolean } | null {
+	const span = fan.endAngle - fan.startAngle;
+	const safePad = Math.max(0, Math.min(padAngle, span * 0.4));
+	const a0 = fan.startAngle + safePad;
+	const a1 = fan.endAngle - safePad;
+	if (a1 - a0 <= 1e-4) return null;
+
+	const midR = (fan.innerRadius + fan.outerRadius) / 2;
+	if (midR <= 0) return null;
+
+	const reversed = Math.sin(fan.midAngle) > 1e-6;
+	const large = a1 - a0 > Math.PI ? 1 : 0;
+	const startA = reversed ? a1 : a0;
+	const endA = reversed ? a0 : a1;
+	const sweepFlag = reversed ? 0 : 1;
+
+	const x0 = Math.cos(startA) * midR;
+	const y0 = Math.sin(startA) * midR;
+	const x1 = Math.cos(endA) * midR;
+	const y1 = Math.sin(endA) * midR;
+	return {
+		d: `M${x0.toFixed(3)} ${y0.toFixed(3)}A${midR.toFixed(3)} ${midR.toFixed(3)} 0 ${large} ${sweepFlag} ${x1.toFixed(3)} ${y1.toFixed(3)}`,
+		reversed
+	};
+}
+
+/**
+ * Chooses curved ring text, flat tangential text, or radial text for each fan slice
+ * at zoom `scale`, guaranteeing text fits cleanly inside its slice with margin.
+ */
+export function computeFanLabelLayout(
+	items: readonly FanLabelInput[],
+	scale: number
+): FanLabelPlacement[] {
+	const k = Math.max(0.05, scale);
+	const out: FanLabelPlacement[] = [];
+
+	for (const item of items) {
+		const { fan } = item;
+		if (fan.innerRadius <= 0) continue;
+
+		const span = fan.endAngle - fan.startAngle;
+		const midR = (fan.innerRadius + fan.outerRadius) / 2;
+		const arcPx = span * midR * k;
+		const ringPx = (fan.outerRadius - fan.innerRadius) * k;
+
+		const padAngle = Math.min(span * 0.08, 4 / Math.max(1, midR * k));
+		const usableArcPx = Math.max(0, (span - 2 * padAngle) * midR * k);
+		const charW = item.isMarquee ? 7.0 : 6.1;
+		const widthOf = (s: string) => s.length * charW + 6;
+
+		let text = '';
+		let tangential = false;
+		if (ringPx >= 16 && usableArcPx >= widthOf(item.fullName)) {
+			text = item.fullName;
+			tangential = true;
+		} else if (ringPx >= 16 && usableArcPx >= widthOf(item.shortName)) {
+			text = item.shortName;
+			tangential = true;
+		} else if (arcPx >= 12 && ringPx >= widthOf(item.shortName)) {
+			text = item.shortName;
+		} else {
+			continue;
+		}
+
+		// Use curved `<textPath>` along the ring whenever the slice has visible curvature (~5.2°+).
+		if (tangential && span >= 0.09) {
+			const arc = buildFanArcTextPath(fan, padAngle);
+			if (arc) {
+				const basePx = item.isMarquee ? 12.5 : 10.5;
+				out.push({
+					id: item.id,
+					text,
+					mode: 'curved',
+					arcPath: arc.d,
+					fontSizeWorld: Number((basePx / k).toFixed(3)),
+					uprightReversed: arc.reversed,
+					dark: item.dark,
+					isMarquee: item.isMarquee
+				});
+				continue;
+			}
+		}
+
+		let deg = (fan.midAngle * 180) / Math.PI;
+		if (tangential) {
+			deg += 90;
+		}
+		const norm = ((deg % 360) + 360) % 360;
+		if (norm > 90 && norm < 270) deg += 180;
+
+		out.push({
+			id: item.id,
+			text,
+			mode: tangential ? 'tangential' : 'radial',
+			transform: `translate(${item.x} ${item.y}) rotate(${deg}) scale(${1 / k})`,
+			dark: item.dark,
+			isMarquee: item.isMarquee
+		});
+	}
+
+	return out;
 }
 
 export function getSemanticZoomTier(scale: number): SemanticZoomTier {
@@ -810,7 +952,7 @@ export function computeTreeLayout(
 			? bundle.probandId
 			: (bundle.people[0]?.id ?? '');
 
-	if (!fallbackRootId || !index.personMap.has(fallbackRootId)) {
+	if (!fallbackRootId || !index.personMap.has(fallbackRootId) || options.perspective === 'lines') {
 		return {
 			perspective: options.perspective,
 			orientation,
@@ -964,49 +1106,48 @@ export function computeTreeLayout(
 
 		interface FanRingEntry {
 			node: TreeDisplayNode;
+			parentSlot: 0 | 1;
+			slotIndex: number;
 			rawStart: number;
 			rawEnd: number;
-			slotIndex: number;
 			lineage: Set<string>;
 			expand: boolean;
+			parents: FanRingEntry[];
+			knownLines: number;
 		}
 
-		// Walk generation-by-generation (BFS) passing canonical [rawStart, rawEnd]
-		// recursively so depth is uncapped (no 1 << gen overflow), pedigree-collapse
-		// ancestors expand only once at their shallowest generation, and each ring
-		// can widen sparse outer slices into empty adjacent space without overlap.
-		let currentRing: FanRingEntry[] = [
-			{
-				node: rootNode,
-				rawStart: startOffset,
-				rawEnd: startOffset + sweep,
-				slotIndex: 0,
-				lineage: new Set([fallbackRootId]),
-				expand: true
-			}
-		];
+		// Pass 1: Walk generation-by-generation (BFS) to build the exact ancestor
+		// topology so depth is uncapped (no 1 << gen overflow) and pedigree-collapse
+		// ancestors expand only once at their shallowest generation.
+		const rootEntry: FanRingEntry = {
+			node: rootNode,
+			parentSlot: 0,
+			slotIndex: 0,
+			rawStart: startOffset,
+			rawEnd: startOffset + sweep,
+			lineage: new Set([fallbackRootId]),
+			expand: true,
+			parents: [],
+			knownLines: 1
+		};
+		const rings: FanRingEntry[][] = [];
+		let currentRing: FanRingEntry[] = [rootEntry];
 
 		for (let gen = 1; gen <= maxGenUp && currentRing.length > 0; gen++) {
 			const innerRadius = centerRadius + (gen - 1) * ringWidth;
 			const outerRadius = innerRadius + ringWidth;
-			const midR = (innerRadius + outerRadius) / 2;
 			const slotCount = Math.pow(2, gen);
 			const nextRing: FanRingEntry[] = [];
 
 			for (const entry of currentRing) {
 				if (!entry.expand) continue;
 				const parents = (index.parentsByChild.get(entry.node.personId) ?? []).slice(0, 2);
-				const halfSpan = (entry.rawEnd - entry.rawStart) / 2;
 
 				parents.forEach((pLink, idx) => {
 					const person = index.personMap.get(pLink.parentId);
 					if (!person) return;
 
-					const rawStart = entry.rawStart + idx * halfSpan;
-					const rawEnd = rawStart + halfSpan;
-					const rawMid = (rawStart + rawEnd) / 2;
 					const pSlot = entry.slotIndex * 2 + idx;
-
 					const existingPrimary = primaryByPerson.get(pLink.parentId);
 					const isRepeat = Boolean(existingPrimary);
 					const occId = `fan:${gen}:${++occCounter}:${pLink.parentId}`;
@@ -1023,10 +1164,10 @@ export function computeTreeLayout(
 						person,
 						generation: gen,
 						depth: gen,
-						x: Math.cos(rawMid) * midR,
-						y: Math.sin(rawMid) * midR,
+						x: 0,
+						y: 0,
 						width: ringWidth,
-						height: Math.max(20, (rawEnd - rawStart) * midR),
+						height: 20,
 						isRepeatOccurrence: isRepeat,
 						primaryOccurrenceId: existingPrimary,
 						parentOccurrenceIds: [],
@@ -1037,9 +1178,9 @@ export function computeTreeLayout(
 						fan: {
 							innerRadius,
 							outerRadius,
-							startAngle: rawStart,
-							endAngle: rawEnd,
-							midAngle: rawMid,
+							startAngle: startOffset,
+							endAngle: startOffset,
+							midAngle: startOffset,
 							slotIndex: pSlot,
 							slotCount
 						}
@@ -1062,80 +1203,204 @@ export function computeTreeLayout(
 					const nextLineage = canExpand ? new Set(entry.lineage) : entry.lineage;
 					if (canExpand) nextLineage.add(pLink.parentId);
 
-					nextRing.push({
+					const childEntry: FanRingEntry = {
 						node: pNode,
-						rawStart,
-						rawEnd,
+						parentSlot: idx === 0 ? 0 : 1,
 						slotIndex: pSlot,
+						rawStart: startOffset,
+						rawEnd: startOffset,
 						lineage: nextLineage,
-						expand: canExpand
-					});
+						expand: canExpand,
+						parents: [],
+						knownLines: 1
+					};
+					entry.parents.push(childEntry);
+					nextRing.push(childEntry);
 				});
 			}
 
 			if (nextRing.length > 0) {
-				nextRing.sort((a, b) => a.rawStart - b.rawStart);
-				const targetMinSpan = Math.min(sweep * 0.45, minArcPx / midR);
-				const count = nextRing.length;
-				const wrapGap = fullCircle
-					? Math.max(0, nextRing[0]!.rawStart + sweep - nextRing[count - 1]!.rawEnd)
-					: 0;
+				rings.push(nextRing);
+			}
+			currentRing = nextRing;
+		}
 
-				for (let i = 0; i < count; i++) {
-					const item = nextRing[i]!;
-					const rawSpan = item.rawEnd - item.rawStart;
-					if (rawSpan >= targetMinSpan) continue;
+		// Pass 2: Assign angular spans.
+		// Fans of up to 7 generations keep classical equal 2^gen slots.
+		// Deeper fans (> 7 generations) weight each branch proportionally by its
+		// known terminal lines so deep sparse branches stay wide and readable
+		// without collapsing into hairline slivers or overlapping neighbors.
+		const useProportional = maxObservedGen > FAN_EQUAL_SLOT_MAX_GEN;
 
-					let limL: number;
-					let limR: number;
-					if (count === 1) {
-						const sideRoom = Math.max(0, (sweep - rawSpan) / 2);
-						limL = fullCircle ? item.rawStart - sideRoom : startOffset;
-						limR = fullCircle ? item.rawEnd + sideRoom : startOffset + sweep;
-					} else {
-						limL =
-							i === 0
-								? fullCircle
-									? item.rawStart - wrapGap / 2
-									: startOffset
-								: (nextRing[i - 1]!.rawEnd + item.rawStart) / 2;
-						limR =
-							i === count - 1
-								? fullCircle
-									? item.rawEnd + wrapGap / 2
-									: startOffset + sweep
-								: (item.rawEnd + nextRing[i + 1]!.rawStart) / 2;
-					}
-
-					const avail = Math.max(rawSpan, limR - limL);
-					const desired = Math.min(targetMinSpan, avail);
-					if (desired <= rawSpan) continue;
-
-					const rawMid = (item.rawStart + item.rawEnd) / 2;
-					let startAngle = rawMid - desired / 2;
-					let endAngle = rawMid + desired / 2;
-					if (startAngle < limL) {
-						startAngle = limL;
-						endAngle = Math.min(limR, startAngle + desired);
-					} else if (endAngle > limR) {
-						endAngle = limR;
-						startAngle = Math.max(limL, endAngle - desired);
-					}
-					startAngle = Math.max(limL, Math.min(startAngle, item.rawStart));
-					endAngle = Math.min(limR, Math.max(endAngle, item.rawEnd));
-
-					const midAngle = (startAngle + endAngle) / 2;
-					const fan = item.node.fan!;
-					fan.startAngle = startAngle;
-					fan.endAngle = endAngle;
-					fan.midAngle = midAngle;
-					item.node.x = Math.cos(midAngle) * midR;
-					item.node.y = Math.sin(midAngle) * midR;
-					item.node.height = Math.max(20, (endAngle - startAngle) * midR);
+		if (useProportional) {
+			for (let r = rings.length - 1; r >= 0; r--) {
+				for (const item of rings[r]!) {
+					item.knownLines =
+						item.parents.length === 0
+							? 1
+							: item.parents.reduce((sum, p) => sum + p.knownLines, 0);
 				}
 			}
+			rootEntry.knownLines =
+				rootEntry.parents.length === 0
+					? 1
+					: rootEntry.parents.reduce((sum, p) => sum + p.knownLines, 0);
 
-			currentRing = nextRing;
+			const assignProportional = (entry: FanRingEntry) => {
+				const children = entry.parents;
+				if (children.length === 0) return;
+
+				const parentSpan = entry.rawEnd - entry.rawStart;
+				const nextGen = entry.node.generation + 1;
+				const nextMidR = centerRadius + (nextGen - 0.5) * ringWidth;
+
+				if (children.length === 1) {
+					const only = children[0]!;
+					// Keep a single parent at the root to half the full circle so the
+					// missing parent stays visibly open and SVG arcs stay strictly < 2π.
+					const span =
+						entry.node.generation === 0 && fullCircle ? parentSpan / 2 : parentSpan;
+					only.rawStart = entry.rawStart;
+					only.rawEnd = entry.rawStart + span;
+					assignProportional(only);
+					return;
+				}
+
+				const p0 = children[0]!;
+				const p1 = children[1]!;
+				const totalWeight = p0.knownLines + p1.knownLines;
+				let span0 = parentSpan * (p0.knownLines / totalWeight);
+				let span1 = parentSpan - span0;
+
+				// Protect shallow 1-line branches from being crushed below a legible arc
+				// when seated beside a very deep multi-hundred-line branch.
+				const legibilityFloor = Math.min(parentSpan * 0.25, minArcPx / Math.max(1, nextMidR));
+				if (span0 < legibilityFloor) {
+					span0 = legibilityFloor;
+					span1 = parentSpan - span0;
+				} else if (span1 < legibilityFloor) {
+					span1 = legibilityFloor;
+					span0 = parentSpan - span1;
+				}
+
+				p0.rawStart = entry.rawStart;
+				p0.rawEnd = entry.rawStart + span0;
+				p1.rawStart = p0.rawEnd;
+				p1.rawEnd = entry.rawEnd;
+				assignProportional(p0);
+				assignProportional(p1);
+			};
+
+			assignProportional(rootEntry);
+			rootNode.fan!.knownLines = rootEntry.knownLines;
+			rootNode.fan!.proportional = true;
+		} else {
+			const assignEqual = (entry: FanRingEntry) => {
+				if (entry.parents.length === 0) return;
+				const halfSpan = (entry.rawEnd - entry.rawStart) / 2;
+				for (const p of entry.parents) {
+					p.rawStart = entry.rawStart + p.parentSlot * halfSpan;
+					p.rawEnd = p.rawStart + halfSpan;
+					assignEqual(p);
+				}
+			};
+			assignEqual(rootEntry);
+			rootNode.fan!.proportional = false;
+		}
+
+		// Pass 3: Finalize per-ring fan geometry and widen sparse narrow outer
+		// slices into genuinely empty adjacent space without ever overlapping.
+		// On proportional fans (> 7 gen), widening is strictly clamped to each
+		// node's child angular bounds so radial parent-over-child nesting holds.
+		const fanByOcc = new Map<string, FanGeometry>();
+		fanByOcc.set(rootNode.occurrenceId, rootNode.fan!);
+
+		for (const ring of rings) {
+			ring.sort((a, b) => a.rawStart - b.rawStart);
+			const sampleFan = ring[0]!.node.fan!;
+			const midR = (sampleFan.innerRadius + sampleFan.outerRadius) / 2;
+
+			for (const item of ring) {
+				const fan = item.node.fan!;
+				const midAngle = (item.rawStart + item.rawEnd) / 2;
+				fan.startAngle = item.rawStart;
+				fan.endAngle = item.rawEnd;
+				fan.midAngle = midAngle;
+				fan.knownLines = item.knownLines;
+				fan.proportional = useProportional;
+				item.node.x = Math.cos(midAngle) * midR;
+				item.node.y = Math.sin(midAngle) * midR;
+				item.node.height = Math.max(20, (item.rawEnd - item.rawStart) * midR);
+				fanByOcc.set(item.node.occurrenceId, fan);
+			}
+
+			const targetMinSpan = Math.min(sweep * 0.45, minArcPx / midR);
+			const count = ring.length;
+			const wrapGap = fullCircle
+				? Math.max(0, ring[0]!.rawStart + sweep - ring[count - 1]!.rawEnd)
+				: 0;
+
+			for (let i = 0; i < count; i++) {
+				const item = ring[i]!;
+				const rawSpan = item.rawEnd - item.rawStart;
+				if (rawSpan >= targetMinSpan) continue;
+
+				let limL: number;
+				let limR: number;
+				if (count === 1) {
+					const sideRoom = Math.max(0, (sweep - rawSpan) / 2);
+					limL = fullCircle ? item.rawStart - sideRoom : startOffset;
+					limR = fullCircle ? item.rawEnd + sideRoom : startOffset + sweep;
+				} else {
+					limL =
+						i === 0
+							? fullCircle
+								? item.rawStart - wrapGap / 2
+								: startOffset
+							: (ring[i - 1]!.rawEnd + item.rawStart) / 2;
+					limR =
+						i === count - 1
+							? fullCircle
+								? item.rawEnd + wrapGap / 2
+								: startOffset + sweep
+							: (item.rawEnd + ring[i + 1]!.rawStart) / 2;
+				}
+
+				if (useProportional) {
+					const childOccId = item.node.childOccurrenceIds[0];
+					const childFan = childOccId ? fanByOcc.get(childOccId) : undefined;
+					if (childFan) {
+						limL = Math.max(limL, childFan.startAngle);
+						limR = Math.min(limR, childFan.endAngle);
+					}
+				}
+
+				const avail = Math.max(rawSpan, limR - limL);
+				const desired = Math.min(targetMinSpan, avail);
+				if (desired <= rawSpan) continue;
+
+				const rawMid = (item.rawStart + item.rawEnd) / 2;
+				let startAngle = rawMid - desired / 2;
+				let endAngle = rawMid + desired / 2;
+				if (startAngle < limL) {
+					startAngle = limL;
+					endAngle = Math.min(limR, startAngle + desired);
+				} else if (endAngle > limR) {
+					endAngle = limR;
+					startAngle = Math.max(limL, endAngle - desired);
+				}
+				startAngle = Math.max(limL, Math.min(startAngle, item.rawStart));
+				endAngle = Math.min(limR, Math.max(endAngle, item.rawEnd));
+
+				const midAngle = (startAngle + endAngle) / 2;
+				const fan = item.node.fan!;
+				fan.startAngle = startAngle;
+				fan.endAngle = endAngle;
+				fan.midAngle = midAngle;
+				item.node.x = Math.cos(midAngle) * midR;
+				item.node.y = Math.sin(midAngle) * midR;
+				item.node.height = Math.max(20, (endAngle - startAngle) * midR);
+			}
 		}
 
 		return {
