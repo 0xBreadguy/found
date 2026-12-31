@@ -1,6 +1,6 @@
 <script lang="ts">
 	import '../app.css';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { archiveStore } from '$lib/stores/archive.svelte';
 	import { i18n } from '$lib/i18n/i18n.svelte';
 
@@ -9,6 +9,13 @@
 	onMount(() => {
 		i18n.init();
 		void archiveStore.initialize();
+	});
+
+	$effect(() => {
+		const locale = i18n.locale;
+		untrack(() => {
+			void archiveStore.loadOverlayForLocale(locale);
+		});
 	});
 
 	// Theme lives on <html> so tokens, form controls and scrollbars all follow.

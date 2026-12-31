@@ -565,9 +565,13 @@ export function computeRankedCorridors(
 		side?: LineageSide | null;
 		sideRootPersonId?: string;
 		lineageSides?: LineageSideIndex | null;
+		canonicalBundle?: PublishedBundle | null;
 	} = {}
 ): RankedCorridor[] {
 	const { peopleById } = indexBundle(bundle);
+	const canonicalCorridorsById = filter.canonicalBundle
+		? new Map(filter.canonicalBundle.corridors.map((c) => [c.id, c]))
+		: null;
 	const branchLower = filter.branch?.trim().toLowerCase() || null;
 	const epistemicFilter = filter.epistemic ?? null;
 	const sideFilter = filter.side ?? null;
@@ -597,9 +601,12 @@ export function computeRankedCorridors(
 			if (corridor.earliestYear !== undefined && corridor.earliestYear > maxY) continue;
 		}
 
+		const canonicalCorridor = canonicalCorridorsById?.get(corridor.id) ?? corridor;
 		const isTransatlantic =
-			(isEuropeanCountry(corridor.fromCountry) && isAmericanCountry(corridor.toCountry)) ||
-			(isAmericanCountry(corridor.fromCountry) && isEuropeanCountry(corridor.toCountry));
+			(isEuropeanCountry(canonicalCorridor.fromCountry) &&
+				isAmericanCountry(canonicalCorridor.toCountry)) ||
+			(isAmericanCountry(canonicalCorridor.fromCountry) &&
+				isEuropeanCountry(canonicalCorridor.toCountry));
 
 		const spanLabel =
 			corridor.earliestYear !== undefined && corridor.latestYear !== undefined
@@ -1182,8 +1189,14 @@ const SIGNIFICANCE_TIER_LABELS: Record<1 | 2 | 3 | 4, string> = {
 	4: 'Open Frontier'
 };
 
-export function computeSignificanceHierarchy(bundle: PublishedBundle): SignificanceHierarchyView {
+export function computeSignificanceHierarchy(
+	bundle: PublishedBundle,
+	canonicalBundle?: PublishedBundle | null
+): SignificanceHierarchyView {
 	const placesById = new Map(bundle.places.map((p) => [p.id, p]));
+	const canonicalPeopleById = canonicalBundle
+		? new Map(canonicalBundle.people.map((p) => [p.id, p]))
+		: null;
 	const storiesByPerson = new Map<string, FamilyStory[]>();
 	for (const story of bundle.stories) {
 		for (const pid of story.personIds) {
@@ -1203,10 +1216,11 @@ export function computeSignificanceHierarchy(bundle: PublishedBundle): Significa
 
 	for (const person of bundle.people) {
 		if (person.isRedactedPlaceholder) continue;
+		const canonical = canonicalPeopleById?.get(person.id) ?? person;
 		const conf = computeNodeConfidence(person, bundle);
 		const personStories = storiesByPerson.get(person.id) ?? [];
-		const tags = new Set((person.tags ?? []).map((t) => t.toLowerCase()));
-		const textBlob = `${person.displayName} ${person.occupation ?? ''} ${person.notableHighlight ?? ''} ${person.summary ?? ''}`.toLowerCase();
+		const tags = new Set((canonical.tags ?? []).map((t) => t.toLowerCase()));
+		const textBlob = `${canonical.displayName} ${canonical.occupation ?? ''} ${canonical.notableHighlight ?? ''} ${canonical.summary ?? ''}`.toLowerCase();
 
 		let tier: 1 | 2 | 3 | 4;
 		let label: string;
@@ -1231,7 +1245,7 @@ export function computeSignificanceHierarchy(bundle: PublishedBundle): Significa
 				tags.has('disputed-paternity') ||
 				tags.has('myth-busted') ||
 				personStories.length > 0 ||
-				Boolean(person.notableHighlight) ||
+				Boolean(canonical.notableHighlight) ||
 				(person.contradictions?.length ?? 0) > 0 ||
 				/\b(walloon|schönau|schonau|beulake|pinkerton|namesake|refugee|nun|glass painter|emigrat|pioneer)\b/.test(
 					textBlob

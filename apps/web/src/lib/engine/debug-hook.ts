@@ -6,6 +6,7 @@ export interface AtlasDebugSnapshot {
 	view: string;
 	sourceKind: string;
 	sourceLabel: string;
+	activeOverlayLocale: string | null;
 	archiveId: string | null;
 	archiveTitle: string | null;
 	schemaVersion: number | null;
@@ -57,6 +58,7 @@ export function registerAtlasDebugHook(provider: SnapshotProvider): void {
 					view: 'overview',
 					sourceKind: 'demo',
 					sourceLabel: '',
+					activeOverlayLocale: null,
 					archiveId: null,
 					archiveTitle: null,
 					schemaVersion: null,

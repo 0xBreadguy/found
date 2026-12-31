@@ -4,12 +4,21 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SCHEMA_VERSION, projectToPublicBundle, validatePublishedBundle, type PrivateArchive } from "@found/core";
+import {
+  SCHEMA_VERSION,
+  createReviewedText,
+  projectContentOverlay,
+  projectToPublicBundle,
+  validateContentOverlay,
+  validatePublishedBundle,
+  type PrivateArchive,
+  type PrivateContentOverlay,
+} from "@found/core";
 import { main } from "../src/cli";
-import { checkExportedBundle } from "../src/commands/export";
+import { checkExportedBundle, checkExportedOverlay } from "../src/commands/export";
 import { inlineScriptHashes, sealHeaders } from "../src/commands/seal-csp";
 import { evidenceSlots, pdfHasEmbeddedExif, prepareEvidence, stripJpegMetadata, stripPngMetadata } from "../src/lib/evidence";
 
@@ -313,6 +322,302 @@ describe("import-genealogy -> audit -> export", () => {
     tampered.archiveId = "leak-DS-4471-K";
     const findings = checkExportedBundle(tampered, serialize(tampered), withIdentifier, 2026);
     expect(findings.map((finding) => finding.kind)).toEqual(["private_identifier:draft_serial"]);
+  });
+
+  test("review-deceased and export project and re-check content overlays with zero homonym exemption", async () => {
+    const archive = readJson<PrivateArchive>("private.local.json");
+    // Add a deceased ancestor sharing the exact full name of the hidden living proband (homonym).
+    archive.people.push({
+      id: "p_homonym",
+      displayName: LIVING_NAME,
+      givenName: "Tobias",
+      surname: "Harrow",
+      livingStatus: "deceased",
+      researchStatus: "complete",
+      epistemic: "documented",
+      confidence: "high",
+      birth: { raw: "1840", qualifier: "exact", earliestYear: 1840, latestYear: 1840, sortYear: 1840 },
+      death: { raw: "1905", qualifier: "exact", earliestYear: 1905, latestYear: 1905, sortYear: 1905 },
+      privateIdentifiers: [
+        { kind: "draft_serial", value: "OVL-9988-X" },
+        { kind: "other", value: "A7K" },
+      ],
+    });
+    const archivePath = write("overlay-archive.json", JSON.stringify(archive));
+    const draftOverlay: PrivateContentOverlay = {
+      kind: "private-content-overlay",
+      schemaVersion: SCHEMA_VERSION,
+      archiveId: archive.archiveId,
+      locale: "de",
+      generatedAt: "2026-01-01T00:00:00Z",
+      title: "Das Harrow-Testarchiv",
+      people: {
+        p_a1: { privateSummary: "Lebende Person darf nie gestempelt werden." },
+        p_a2: {
+          privateSummary: `Glasbläser, erwähnt von ${LIVING_NAME}.`,
+          // Contains a privateIdentifier -> must fail closed (not be rewritten to "[living relative]").
+          privateHighlight: "Akte OVL-9988-X erhalten.",
+          occupation: "Glasbläser",
+        },
+      },
+    };
+    const draftPath = write("overlay-de.draft.json", JSON.stringify(draftOverlay));
+    const reviewedArchivePath = join(scratch, "overlay-archive.reviewed.json");
+    const reviewedOverlayPath = join(scratch, "overlay-de.reviewed.json");
+
+    // Colliding --out and --overlay-out must fail with usage error 2.
+    expect(
+      await main([
+        "review-deceased",
+        `--input=${archivePath}`,
+        `--out=${reviewedArchivePath}`,
+        "--reviewer=Editor",
+        "--reference-year=2026",
+        `--overlay-in=${draftPath}`,
+        `--overlay-out=${reviewedArchivePath}`,
+      ]),
+    ).toBe(2);
+
+    expect(
+      await main([
+        "review-deceased",
+        `--input=${archivePath}`,
+        `--out=${reviewedArchivePath}`,
+        "--reviewer=Editor",
+        "--reference-year=2026",
+        `--overlay-in=${draftPath}`,
+        `--overlay-out=${reviewedOverlayPath}`,
+      ]),
+    ).toBe(0);
+
+    const reviewedOverlay = readJson<PrivateContentOverlay>("overlay-de.reviewed.json");
+    expect(reviewedOverlay.people?.p_a1?.summary).toBeUndefined();
+    expect(reviewedOverlay.people?.p_a2?.summary?.text).toBe(
+      "Glasbläser, erwähnt von [living relative].",
+    );
+    expect(reviewedOverlay.people?.p_a2?.notableHighlight).toBeUndefined();
+
+    const exportedBundlePath = join(scratch, "site-de/published-bundle.json");
+    expect(
+      await main([
+        "export",
+        `--input=${reviewedArchivePath}`,
+        `--out=${exportedBundlePath}`,
+        `--overlay=${reviewedOverlayPath}`,
+        "--mode=public-strict",
+        "--reference-year=2026",
+      ]),
+    ).toBe(0);
+
+    const exportedOverlayText = readFileSync(join(scratch, "site-de/overlay-de.json"), "utf8");
+    const exportedBundle = validatePublishedBundle(readJson("site-de/published-bundle.json"));
+    const exportedOverlay = validateContentOverlay(JSON.parse(exportedOverlayText), exportedBundle);
+    expect(exportedOverlay.title).toBe("Das Harrow-Testarchiv");
+    expect(exportedOverlay.people?.p_a2?.occupation).toBe("Glasbläser");
+    expect(exportedOverlay.people?.p_a1).toBeUndefined();
+    expect(exportedOverlayText).not.toContain("Quillfeather");
+    expect(exportedOverlayText).not.toContain("OVL-9988-X");
+
+    // Re-exporting into a directory with an existing sibling overlay (or compressed sibling) without --overlay must fail closed.
+    expect(
+      await main([
+        "export",
+        `--input=${reviewedArchivePath}`,
+        `--out=${exportedBundlePath}`,
+        "--mode=public-strict",
+        "--reference-year=2026",
+      ]),
+    ).toBe(1);
+
+    write("site-gz/overlay-de.json.gz", "stale");
+    expect(
+      await main([
+        "export",
+        `--input=${reviewedArchivePath}`,
+        `--out=${join(scratch, "site-gz/published-bundle.json")}`,
+        "--mode=public-strict",
+        "--reference-year=2026",
+      ]),
+    ).toBe(1);
+
+    // A planned overlay symlink pointing at a different stale sibling must not exempt that stale sibling.
+    const staleTarget = write("site-link/overlay-pt-br.json", "stale");
+    symlinkSync(staleTarget, join(scratch, "site-link/overlay-de.json"));
+    expect(
+      await main([
+        "export",
+        `--input=${reviewedArchivePath}`,
+        `--out=${join(scratch, "site-link/published-bundle.json")}`,
+        `--overlay=${reviewedOverlayPath}`,
+        "--mode=public-strict",
+        "--reference-year=2026",
+      ]),
+    ).toBe(1);
+
+    // Output path that would overwrite an input (even via symlinked dir or raw `symlink/..`) must exit 2 without touching sources.
+    const sameDirOverlay = write("same-dir/overlay-de.json", readFileSync(reviewedOverlayPath, "utf8"));
+    const sameDirArchive = write("same-dir/private.json", readFileSync(reviewedArchivePath, "utf8"));
+    const sameDirSub = join(scratch, "same-dir/sub");
+    mkdirSync(sameDirSub, { recursive: true });
+    const aliasHolder = join(scratch, "alias-holder");
+    mkdirSync(aliasHolder, { recursive: true });
+    const aliasDir = join(aliasHolder, "same-dir-alias");
+    const aliasSub = join(aliasHolder, "sub-alias");
+    symlinkSync(join(scratch, "same-dir"), aliasDir);
+    symlinkSync(sameDirSub, aliasSub);
+    const rawOverlayBefore = readFileSync(sameDirOverlay, "utf8");
+    const rawArchiveBefore = readFileSync(sameDirArchive, "utf8");
+    // Direct dir, symlinked dir, kernel `symlink/..` on --overlay, kernel `symlink/..` on --input, and lexical `symlink/..` on --out.
+    const collisionRuns: string[][] = [
+      ["export", `--input=${reviewedArchivePath}`, `--out=${join(scratch, "same-dir/published-bundle.json")}`, `--overlay=${sameDirOverlay}`, "--reference-year=2026"],
+      ["export", `--input=${reviewedArchivePath}`, `--out=${aliasDir}/published-bundle.json`, `--overlay=${sameDirOverlay}`, "--reference-year=2026"],
+      ["export", `--input=${reviewedArchivePath}`, `--out=${join(scratch, "same-dir/published-bundle.json")}`, `--overlay=${aliasSub}/../overlay-de.json`, "--reference-year=2026"],
+      ["export", `--input=${aliasSub}/../private.json`, `--out=${sameDirArchive}`, "--reference-year=2026"],
+      ["export", `--input=${join(aliasHolder, "private-in.json")}`, `--out=${aliasSub}/../private-in.json`, "--reference-year=2026"],
+    ];
+    write("alias-holder/private-in.json", rawArchiveBefore);
+    for (const args of collisionRuns) {
+      expect(await main(args)).toBe(2);
+    }
+    expect(readFileSync(sameDirOverlay, "utf8")).toBe(rawOverlayBefore);
+    expect(readFileSync(sameDirArchive, "utf8")).toBe(rawArchiveBefore);
+    expect(readFileSync(join(aliasHolder, "private-in.json"), "utf8")).toBe(rawArchiveBefore);
+
+    // A short identifier matching a fixed schema key ("ID") must not reject clean exports,
+    // while a non-ISO generatedAt containing a short numeric identifier must still be caught.
+    const withSchemaKeyId: PrivateArchive = structuredClone(archive);
+    withSchemaKeyId.people.find((p) => p.id === "p_homonym")!.privateIdentifiers!.push(
+      { kind: "other", value: "ID" },
+      { kind: "other", value: "123" },
+    );
+    expect(checkExportedBundle(exportedBundle, JSON.stringify(exportedBundle), withSchemaKeyId, 2026)).toEqual([]);
+    const badTimestamp = structuredClone(exportedBundle);
+    badTimestamp.generatedAt = "ref 123";
+    expect(
+      checkExportedBundle(badTimestamp, JSON.stringify(badTimestamp), withSchemaKeyId, 2026).map((f) => f.kind),
+    ).toEqual(["private_identifier:other"]);
+
+    // Colliding --out=overlay-de.json with overlay-de.json must exit 2 without writing.
+    expect(
+      await main([
+        "export",
+        `--input=${reviewedArchivePath}`,
+        `--out=${join(scratch, "site-collide/overlay-de.json")}`,
+        `--overlay=${reviewedOverlayPath}`,
+        "--reference-year=2026",
+      ]),
+    ).toBe(2);
+    expect(existsSync(join(scratch, "site-collide/overlay-de.json"))).toBe(false);
+
+    // Independent final gate checkExportedOverlay blocks homonym names, short & long privateIdentifiers
+    // (even after JSON newline escapes), living person keys, masks keys/IDs, and avoids generic-PII false positives.
+    const cleanCheck = checkExportedOverlay(exportedOverlay, exportedOverlayText, archive, 2026);
+    expect(cleanCheck).toEqual([]);
+
+    const tamperedEmailOnly = structuredClone(exportedOverlay);
+    tamperedEmailOnly.title = "Mail leak@example.org";
+    const emailFindings = checkExportedOverlay(
+      tamperedEmailOnly,
+      JSON.stringify(tamperedEmailOnly),
+      archive,
+      2026,
+    );
+    expect(emailFindings.map((f) => f.kind)).toEqual(["email"]);
+
+    const tamperedHomonym = structuredClone(exportedOverlay);
+    tamperedHomonym.people = {
+      ...tamperedHomonym.people,
+      p_homonym: {
+        summary: `Biografie von ${LIVING_NAME}`,
+        contradictions: { [LIVING_NAME]: { title: "Hinweis" } },
+      },
+    };
+    const homonymFindings = checkExportedOverlay(
+      tamperedHomonym,
+      JSON.stringify(tamperedHomonym),
+      archive,
+      2026,
+    );
+    expect(homonymFindings.map((f) => f.kind)).toContain("living_name");
+    expect(JSON.stringify(homonymFindings)).not.toContain("Quillfeather");
+
+    const tamperedLivingKey = structuredClone(exportedOverlay);
+    tamperedLivingKey.people = { ...tamperedLivingKey.people, p_a1: { occupation: "Leak" } };
+    expect(
+      checkExportedOverlay(tamperedLivingKey, JSON.stringify(tamperedLivingKey), archive, 2026).map(
+        (f) => f.kind,
+      ),
+    ).toContain("living_person_overlay");
+
+    const tamperedIdentifier = structuredClone(exportedOverlay);
+    tamperedIdentifier.title = "Archiv OVL-9988-X";
+    const idFindings = checkExportedOverlay(
+      tamperedIdentifier,
+      JSON.stringify(tamperedIdentifier),
+      archive,
+      2026,
+    );
+    expect(idFindings.map((f) => f.kind)).toContain("private_identifier:draft_serial");
+    expect(JSON.stringify(idFindings)).not.toContain("p_homonym");
+
+    const tamperedShortIdentifier = structuredClone(exportedOverlay);
+    tamperedShortIdentifier.title = "Metadata\nA7K";
+    expect(
+      checkExportedOverlay(
+        tamperedShortIdentifier,
+        JSON.stringify(tamperedShortIdentifier),
+        archive,
+        2026,
+      ).map((f) => f.kind),
+    ).toEqual(["private_identifier:other"]);
+
+    // --overlays-dir exports multiple overlays and refuses duplicate locales.
+    const overlaysDir = join(scratch, "overlays-dir");
+    write("overlays-dir/de.json", readFileSync(reviewedOverlayPath, "utf8"));
+    write(
+      "overlays-dir/es.json",
+      JSON.stringify({
+        kind: "private-content-overlay",
+        schemaVersion: SCHEMA_VERSION,
+        archiveId: archive.archiveId,
+        locale: "es",
+        generatedAt: "2026-01-01T00:00:00Z",
+        title: "Archivo de prueba Harrow",
+        people: { p_a2: { summary: createReviewedText("Vidriero.", "Editor", "2026-01-01T00:00:00Z") } },
+      } satisfies PrivateContentOverlay),
+    );
+    expect(
+      await main([
+        "export",
+        `--input=${reviewedArchivePath}`,
+        `--out=${join(scratch, "site-multi/published-bundle.json")}`,
+        `--overlays-dir=${overlaysDir}`,
+        "--reference-year=2026",
+      ]),
+    ).toBe(0);
+    expect(existsSync(join(scratch, "site-multi/overlay-de.json"))).toBe(true);
+    expect(existsSync(join(scratch, "site-multi/overlay-es.json"))).toBe(true);
+
+    // Duplicate locale across --overlay and --overlays-dir exits with usage error 2.
+    expect(
+      await main([
+        "export",
+        `--input=${reviewedArchivePath}`,
+        `--out=${join(scratch, "site-dup/published-bundle.json")}`,
+        `--overlay=${reviewedOverlayPath}`,
+        `--overlays-dir=${overlaysDir}`,
+        "--reference-year=2026",
+      ]),
+    ).toBe(2);
+    expect(existsSync(join(scratch, "site-dup/published-bundle.json"))).toBe(false);
+
+    // Projecting directly with a stale hash drops the field cleanly.
+    const directProjected = projectContentOverlay(archive, draftOverlay, {
+      mode: "public-strict",
+      referenceYear: 2026,
+    });
+    expect(directProjected.people?.p_a2?.summary).toBeUndefined();
+    expect(directProjected.people?.p_a2?.occupation).toBe("Glasbläser");
   });
 
   test("review preserves paragraphs, scrubs short names and requires explicit metadata removal", async () => {

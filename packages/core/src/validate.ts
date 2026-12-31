@@ -1,5 +1,15 @@
-import { assertSupportedSchemaVersion, type PublishedBundle } from "./schema";
+import {
+  assertSupportedSchemaVersion,
+  type PublishedBundle,
+  type PublishedContentOverlay,
+} from "./schema";
 import { isPublicMediaPath, scanner } from "./pii";
+
+const OVERLAY_LOCALE_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/;
+
+export function isValidOverlayLocale(locale: unknown): locale is string {
+  return typeof locale === "string" && OVERLAY_LOCALE_RE.test(locale);
+}
 
 // This boundary accepts JSON from outside the process. Reject unknown keys
 // even deep inside otherwise valid records before granting the public brand.
@@ -345,4 +355,166 @@ export function validatePublishedBundle(input: unknown): PublishedBundle {
   )
     throw new Error("Invalid public reference");
   return bundle;
+}
+
+const nonEmptyText: Rule = (v) => string(v) && typeof v === "string" && v.trim().length > 0;
+const nonEmptyStrings = (v: unknown) => Array.isArray(v) && v.length > 0 && v.every(nonEmptyText);
+const recordMap =
+  (entryRule: Rule): Rule =>
+  (v) =>
+    record(v) &&
+    Object.entries(v).every(
+      ([k, entry]) =>
+        id(k) && !Object.hasOwn(Object.prototype, k) && entryRule(entry),
+    );
+
+const overlayContradiction = shape(
+  {},
+  {
+    title: nonEmptyText,
+    claim: nonEmptyText,
+    resolution: nonEmptyText,
+  },
+);
+const overlayPerson = shape(
+  {},
+  {
+    summary: nonEmptyText,
+    notableHighlight: nonEmptyText,
+    warmWith: nonEmptyText,
+    occupation: nonEmptyText,
+    branch: nonEmptyText,
+    significance: shape({}, { label: nonEmptyText, reason: nonEmptyText }),
+    contradictions: recordMap(overlayContradiction),
+  },
+);
+const overlayStory = shape(
+  {},
+  {
+    title: nonEmptyText,
+    subtitle: nonEmptyText,
+    era: nonEmptyText,
+    region: nonEmptyText,
+    summary: nonEmptyText,
+    body: nonEmptyText,
+    citations: nonEmptyStrings,
+  },
+);
+const overlayMystery = shape(
+  {},
+  {
+    prompt: nonEmptyText,
+    whatWouldUnlock: nonEmptyText,
+    branch: nonEmptyText,
+    regionHint: nonEmptyText,
+    eraHint: nonEmptyText,
+  },
+);
+const overlayPlace = shape(
+  {},
+  {
+    canonicalName: nonEmptyText,
+    historicalNames: nonEmptyStrings,
+    locality: nonEmptyText,
+    county: nonEmptyText,
+    region: nonEmptyText,
+    country: nonEmptyText,
+  },
+);
+const overlayEvent = shape(
+  {},
+  {
+    placeLabel: nonEmptyText,
+    description: nonEmptyText,
+  },
+);
+const overlayMedia = shape(
+  {},
+  {
+    caption: nonEmptyText,
+  },
+);
+
+const overlayRequiredFields: Record<string, Rule> = {
+  kind: one("published-content-overlay"),
+  schemaVersion: number,
+  archiveId: id,
+  locale: isValidOverlayLocale,
+  projectionMode: one("family-passcode public-strict"),
+  generatedAt: nonEmptyText,
+};
+
+const overlayOptionalFields: Record<string, Rule> = {
+  title: nonEmptyText,
+  subtitle: nonEmptyText,
+  people: recordMap(overlayPerson),
+  stories: recordMap(overlayStory),
+  mysteries: recordMap(overlayMystery),
+  places: recordMap(overlayPlace),
+  events: recordMap(overlayEvent),
+  media: recordMap(overlayMedia),
+};
+
+export function validateContentOverlay(
+  input: unknown,
+  bundle?: PublishedBundle,
+): PublishedContentOverlay {
+  if (!record(input)) throw new Error("Expected a published content overlay");
+  assertSupportedSchemaVersion(input.schemaVersion);
+  if (!shape(overlayRequiredFields, overlayOptionalFields)(input)) {
+    const key =
+      Object.keys(overlayRequiredFields).find((k) => !overlayRequiredFields[k]!(input[k])) ??
+      Object.keys(overlayOptionalFields).find(
+        (k) => input[k] !== undefined && !overlayOptionalFields[k]!(input[k]),
+      );
+    throw new Error("Invalid published content overlay: " + (key ?? "unexpected field"));
+  }
+  const overlay = input as unknown as PublishedContentOverlay;
+  if (bundle) {
+    if (overlay.archiveId !== bundle.archiveId) {
+      throw new Error("Overlay archiveId does not match bundle");
+    }
+    if (bundle.projectionMode === "public-strict" && overlay.projectionMode === "family-passcode") {
+      throw new Error("Refusing family-passcode overlay for public-strict bundle");
+    }
+    const historicalPeople = new Map(
+      bundle.people
+        .filter((p) => !p.isLiving && !p.isRedactedPlaceholder)
+        .map((p) => [p.id, p]),
+    );
+    const storyIds = new Set(bundle.stories.map((s) => s.id));
+    const mysteryIds = new Set(bundle.mysteries.map((m) => m.id));
+    const placeIds = new Set(bundle.places.map((p) => p.id));
+    const eventIds = new Set(bundle.events.map((e) => e.id));
+    const mediaIds = new Set(bundle.media.map((m) => m.id));
+
+    for (const [personId, entry] of Object.entries(overlay.people ?? {})) {
+      const person = historicalPeople.get(personId);
+      if (!person) throw new Error("Invalid overlay person reference");
+      if (entry.contradictions) {
+        const contradictionIds = new Set((person.contradictions ?? []).map((c) => c.id));
+        for (const contradictionId of Object.keys(entry.contradictions)) {
+          if (!contradictionIds.has(contradictionId)) {
+            throw new Error("Invalid overlay contradiction reference");
+          }
+        }
+      }
+    }
+    for (const storyId of Object.keys(overlay.stories ?? {})) {
+      if (!storyIds.has(storyId)) throw new Error("Invalid overlay story reference");
+    }
+    for (const mysteryId of Object.keys(overlay.mysteries ?? {})) {
+      if (!mysteryIds.has(mysteryId)) throw new Error("Invalid overlay mystery reference");
+    }
+    for (const placeId of Object.keys(overlay.places ?? {})) {
+      if (!placeIds.has(placeId)) throw new Error("Invalid overlay place reference");
+    }
+    for (const eventId of Object.keys(overlay.events ?? {})) {
+      if (!eventIds.has(eventId)) throw new Error("Invalid overlay event reference");
+    }
+    for (const mediaId of Object.keys(overlay.media ?? {})) {
+      if (!mediaIds.has(mediaId)) throw new Error("Invalid overlay media reference");
+    }
+  }
+  return overlay;
 }

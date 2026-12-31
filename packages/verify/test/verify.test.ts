@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { brotliCompressSync, gzipSync } from "node:zlib";
-import { checkCanaryBundle, distArgument } from "../src/canary-scan.ts";
+import { createDemoArchive, projectToPublicBundle } from "@found/core";
+import { checkCanaryBundle, checkCanaryOverlay, distArgument } from "../src/canary-scan.ts";
 import { checkHeaders, findPrivateStrings, MAX_PAGES_ASSET_BYTES, REQUIRED_GATE_MARKER, scanDist, SENTINELS } from "../src/dist-scan.ts";
 import { checkLifecycle, checkMutations, DESIGN_RULES } from "../src/spock-verifier.ts";
 
@@ -41,6 +42,7 @@ describe("publish lifecycle", () => {
 describe("canary bundle", () => {
   test.each(["public-strict", "family-passcode"] as const)("%s leaks nothing", (mode) => {
     expect(checkCanaryBundle(mode).problems).toEqual([]);
+    expect(checkCanaryOverlay(mode).problems).toEqual([]);
   });
 });
 
@@ -169,6 +171,131 @@ describe("artifact scan", () => {
     });
     expect(orphanRes.ok).toBe(false);
     expect(orphanRes.problems[0]).toContain("unreferenced evidence file");
+  });
+
+  test("validates built content overlays, blocks private/family/orphan/compressed leaks, and enforces full sibling bundle consistency", () => {
+    const gatedWorker = `export const GATE_MARKER = "${REQUIRED_GATE_MARKER}";`;
+    const demoArchive = createDemoArchive();
+    const publicBundle = projectToPublicBundle(demoArchive, { mode: "public-strict", referenceYear: 2026 });
+    const familyBundle = projectToPublicBundle(demoArchive, { mode: "family-passcode", referenceYear: 2026 });
+    const decPerson = publicBundle.people.find((p) => !p.isLiving && !p.isRedactedPlaceholder)!;
+    const livingPerson = publicBundle.people.find((p) => p.isLiving || p.isRedactedPlaceholder)!;
+
+    const bundleJson = (mode: "public-strict" | "family-passcode") =>
+      JSON.stringify(mode === "public-strict" ? publicBundle : familyBundle);
+    const overlay = (overrides: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        kind: "published-content-overlay",
+        schemaVersion: 1,
+        archiveId: publicBundle.archiveId,
+        locale: "de",
+        projectionMode: "public-strict",
+        generatedAt: "2026-01-01T00:00:00Z",
+        title: "Familienarchiv",
+        people: { [decPerson.id]: { occupation: "Uhrmacher" } },
+        ...overrides,
+      });
+
+    // Clean public-strict bundle + overlay passes.
+    expect(
+      scan({
+        _headers: HEADERS,
+        "family/published-bundle.json": bundleJson("public-strict"),
+        "family/overlay-de.json": overlay(),
+      }).problems,
+    ).toEqual([]);
+
+    // family-passcode overlay fails without --allow-family-bundle + gated _worker.js.
+    expect(
+      scan({
+        _headers: HEADERS,
+        "family/published-bundle.json": bundleJson("family-passcode"),
+        "family/overlay-de.json": overlay({ projectionMode: "family-passcode" }),
+      }).ok,
+    ).toBe(false);
+    expect(
+      scan(
+        {
+          _headers: HEADERS,
+          "_worker.js": gatedWorker,
+          "family/published-bundle.json": bundleJson("family-passcode"),
+          "family/overlay-de.json": overlay({ projectionMode: "family-passcode" }),
+        },
+        { allowFamilyBundle: true },
+      ).problems,
+    ).toEqual([]);
+
+    // Orphan overlay with no sibling published-bundle.json fails closed.
+    expect(
+      scan({
+        _headers: HEADERS,
+        "family/overlay-de.json": overlay(),
+      }).ok,
+    ).toBe(false);
+
+    // Compressed overlay with PII fails closed.
+    expect(
+      scan({
+        _headers: HEADERS,
+        "family/published-bundle.json": bundleJson("public-strict"),
+        "family/overlay-de.json.gz": gzipSync(overlay({ title: "Contact test@example.org" })),
+      }).ok,
+    ).toBe(false);
+
+    // Divergent compressed bundle sibling fails closed (cannot smuggle stale evidence refs).
+    expect(
+      scan({
+        _headers: HEADERS,
+        "family/published-bundle.json": bundleJson("public-strict"),
+        "family/published-bundle.json.gz": gzipSync(
+          JSON.stringify({ ...publicBundle, title: "Stale compressed copy" }),
+        ),
+      }).ok,
+    ).toBe(false);
+
+    // Raw private-content-overlay in build output always fails closed.
+    expect(
+      scan({
+        _headers: HEADERS,
+        "family/published-bundle.json": bundleJson("public-strict"),
+        "family/overlay-de.json": JSON.stringify({
+          kind: "private-content-overlay",
+          schemaVersion: 1,
+          archiveId: publicBundle.archiveId,
+          locale: "de",
+          generatedAt: "2026-01-01T00:00:00Z",
+        }),
+      }).ok,
+    ).toBe(false);
+
+    // Mismatched filename locale, archiveId, PII, living person, dangling story/event, or mode mismatch all fail.
+    for (const [name, content] of [
+      ["family/overlay-fr.json", overlay({ locale: "de" })],
+      ["family/overlay-de.json", overlay({ archiveId: "other" })],
+      ["family/overlay-de.json", overlay({ title: "Contact test@example.org" })],
+      ["family/overlay-de.json", overlay({ people: { [livingPerson.id]: { occupation: "Secret" } } })],
+      ["family/overlay-de.json", overlay({ stories: { st_removed_after_redaction: { title: "Leaked" } } })],
+      ["family/overlay-de.json", overlay({ events: { ev_removed_after_redaction: { placeLabel: "Leaked" } } })],
+    ] as const) {
+      expect(
+        scan({
+          _headers: HEADERS,
+          "family/published-bundle.json": bundleJson("public-strict"),
+          [name]: content,
+        }).ok,
+      ).toBe(false);
+    }
+    expect(
+      scan(
+        {
+          _headers: HEADERS,
+          "_worker.js": gatedWorker,
+          "family/published-bundle.json": bundleJson("public-strict"),
+          "family/overlay-de.json": overlay({ projectionMode: "family-passcode" }),
+        },
+        { allowFamilyBundle: true },
+      ).ok,
+    ).toBe(false);
   });
 
   test("finds source maps", () => {

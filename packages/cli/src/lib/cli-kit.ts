@@ -1,7 +1,7 @@
 /** Flag parsing, exit codes and filesystem helpers shared by every command. */
 
-import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 export const EXIT_FAILURE = 1;
@@ -79,6 +79,22 @@ export function readJsonFile(path: string): unknown {
   } catch (error) {
     throw new CliError(`${path} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
+}
+
+/** Resolves symlinks in OS kernel order for existing paths or their nearest existing ancestor. */
+export function canonicalPath(filePath: string): string {
+  try {
+    return realpathSync.native(filePath);
+  } catch {
+    const parent = dirname(filePath);
+    if (parent === filePath) return resolve(filePath);
+    return resolve(canonicalPath(parent), basename(filePath));
+  }
+}
+
+/** Canonical path for a write target, matching `writeFileAtomic`'s lexical `resolve(path)`. */
+export function canonicalWritePath(filePath: string): string {
+  return canonicalPath(resolve(filePath));
 }
 
 /** Writes via a sibling temp file + rename so a crash never leaves a half-written archive. */

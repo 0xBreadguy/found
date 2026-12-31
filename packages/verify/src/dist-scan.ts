@@ -1,8 +1,13 @@
 /** Scan built files for private strings, family-only bundles, source maps, asset limits and CSP. */
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import {
+  validateContentOverlay,
+  validatePublishedBundle,
+  type PublishedContentOverlay,
+} from "@found/core";
 
 /** Cloudflare Pages rejects any single static asset over 25 MiB. */
 export const MAX_PAGES_ASSET_BYTES = 25 * 1024 * 1024;
@@ -136,6 +141,8 @@ export function checkHeaders(headers: string, requiredScriptHashes: readonly str
  * including JSON escaped inside HTML; minified code uses unquoted keys.
  */
 const FAMILY_BUNDLE = /"projectionMode\\*"\s*:\s*\\*"family-passcode\\*"/;
+const PRIVATE_DATA_KIND = /"kind\\*"\s*:\s*\\*"(?:private-archive|private-content-overlay)\\*"/;
+const OVERLAY_FILENAME = /(?:^|\/)overlay-([^/]+)\.json$/;
 
 function readContents(path: string): Buffer {
   const bytes = readFileSync(path);
@@ -167,6 +174,12 @@ export function scanDist(
   const htmlScriptHashes = new Set<string>();
   const allShownFiles: string[] = [];
   const bundleMediaByDir = new Map<string, { bundleFile: string; refs: Set<string> }>();
+  const bundleRawByDir = new Map<string, { bundleFile: string; raw: unknown }>();
+  const jsonVariantsByLogical = new Map<string, Array<{ shown: string; text: string }>>();
+  const overlaysByDir = new Map<
+    string,
+    Array<{ shown: string; overlay: PublishedContentOverlay }>
+  >();
   let entries: string[];
   try {
     entries = readdirSync(dir, { recursive: true, encoding: "utf8" });
@@ -205,31 +218,78 @@ export function scanDist(
           problems.push(`${shown}: family-passcode bundle (--allow-family-bundle is only for gated deploys)`);
         }
       }
+      if (PRIVATE_DATA_KIND.test(text)) {
+        problems.push(`${shown}: unprojected private archive or private overlay in build output`);
+      }
       if (/sourceMappingURL=data:/.test(text)) problems.push(`${shown}: inline source map`);
       if (shown === "_headers") headersText = text;
       if (shown === "_worker.js") workerText = text;
       if (shown.endsWith(".html")) {
         for (const hash of inlineScriptHashes(text)) htmlScriptHashes.add(hash);
       }
-      if (shown === "published-bundle.json" || shown.endsWith("/published-bundle.json")) {
+      const logicalShown = shown.replace(/\.(?:gz|br)$/i, "");
+      if (logicalShown === "published-bundle.json" || logicalShown.endsWith("/published-bundle.json")) {
+        const variants = jsonVariantsByLogical.get(logicalShown) ?? [];
+        variants.push({ shown, text });
+        jsonVariantsByLogical.set(logicalShown, variants);
         try {
-          const parsed = JSON.parse(text) as { kind?: unknown; media?: Array<{ src?: unknown }> };
-          if (parsed.kind === "published-bundle" && Array.isArray(parsed.media)) {
-            const bundleDir = dirname(shown) === "." ? "" : dirname(shown);
-            const refs = new Set<string>();
-            for (const m of parsed.media) {
-              if (typeof m?.src === "string") {
-                refs.add(m.src.replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, ""));
+          const parsed = JSON.parse(text) as {
+            kind?: unknown;
+            media?: Array<{ src?: unknown }>;
+          };
+          if (parsed.kind === "published-bundle") {
+            const bundleDir = dirname(logicalShown) === "." ? "" : dirname(logicalShown);
+            if (Array.isArray(parsed.media) && (!bundleMediaByDir.has(bundleDir) || logicalShown === shown)) {
+              const refs = new Set<string>();
+              for (const m of parsed.media) {
+                if (typeof m?.src === "string") {
+                  refs.add(m.src.replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, ""));
+                }
               }
+              bundleMediaByDir.set(bundleDir, { bundleFile: shown, refs });
             }
-            bundleMediaByDir.set(bundleDir, { bundleFile: shown, refs });
+            if (!bundleRawByDir.has(bundleDir) || logicalShown === shown) {
+              bundleRawByDir.set(bundleDir, { bundleFile: shown, raw: parsed });
+            }
           }
         } catch {
           // Non-bundle JSON or malformed JSON: handled by schema validation elsewhere.
         }
       }
+      const overlayNameMatch = OVERLAY_FILENAME.exec(logicalShown);
+      if (overlayNameMatch || (logicalShown.endsWith(".json") && text.includes('"published-content-overlay"'))) {
+        const variants = jsonVariantsByLogical.get(logicalShown) ?? [];
+        variants.push({ shown, text });
+        jsonVariantsByLogical.set(logicalShown, variants);
+        try {
+          const parsed = JSON.parse(text) as unknown;
+          const overlay = validateContentOverlay(parsed);
+          if (overlayNameMatch && basename(logicalShown) !== `overlay-${overlay.locale}.json`) {
+            problems.push(
+              `${shown}: overlay filename does not match locale "${overlay.locale}"`,
+            );
+          }
+          const overlayDir = dirname(logicalShown) === "." ? "" : dirname(logicalShown);
+          const list = overlaysByDir.get(overlayDir) ?? [];
+          list.push({ shown, overlay });
+          overlaysByDir.set(overlayDir, list);
+        } catch (error) {
+          problems.push(
+            `${shown}: invalid content overlay: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
     } catch (error) {
       problems.push(`${shown}: cannot scan: ${String(error)}`);
+    }
+  }
+  for (const [logicalShown, variants] of jsonVariantsByLogical) {
+    if (variants.length < 2) continue;
+    const canonical = variants.find((v) => v.shown === logicalShown) ?? variants[0]!;
+    for (const variant of variants) {
+      if (variant.shown !== canonical.shown && variant.text !== canonical.text) {
+        problems.push(`${variant.shown}: compressed sibling diverges from ${canonical.shown}`);
+      }
     }
   }
   for (const [bundleDir, { bundleFile, refs }] of bundleMediaByDir) {
@@ -239,6 +299,35 @@ export function scanDist(
       const relToBundle = bundleDir ? shown.slice(bundleDir.length + 1) : shown;
       if (!refs.has(relToBundle)) {
         problems.push(`${shown}: unreferenced evidence file (not referenced in ${bundleFile})`);
+      }
+    }
+  }
+  for (const [overlayDir, entries] of overlaysByDir) {
+    const sibling = bundleRawByDir.get(overlayDir);
+    if (!sibling) {
+      for (const { shown } of entries) {
+        problems.push(`${shown}: orphaned content overlay (no sibling published-bundle.json)`);
+      }
+      continue;
+    }
+    let validatedBundle;
+    try {
+      validatedBundle = validatePublishedBundle(sibling.raw);
+    } catch (error) {
+      for (const { shown } of entries) {
+        problems.push(
+          `${shown}: sibling ${sibling.bundleFile} is invalid: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      continue;
+    }
+    for (const { shown, overlay } of entries) {
+      try {
+        validateContentOverlay(overlay, validatedBundle);
+      } catch (error) {
+        problems.push(
+          `${shown}: incompatible with sibling ${sibling.bundleFile}: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
     }
   }
