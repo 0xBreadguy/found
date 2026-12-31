@@ -6,8 +6,10 @@
  */
 import {
   createReviewedText,
+  projectContentOverlay,
   projectToPublicBundle,
   type PrivateArchive,
+  type PrivateContentOverlay,
   type ProjectionMode,
 } from "@found/core";
 import { findPrivateStrings, scanDist, SENTINELS } from "./dist-scan.ts";
@@ -15,6 +17,9 @@ import { archive, parentLink, person, years } from "./fixtures.ts";
 
 /** Must survive projection. Without it, an empty bundle would pass. */
 export const PUBLIC_CONTROL = "CONTROL_PUBLIC_ANCESTOR";
+
+/** Must survive overlay projection. Without it, an empty overlay would pass. */
+export const OVERLAY_PUBLIC_CONTROL = "CONTROL_PUBLIC_OVERLAY_DE";
 
 const REVIEWED_AT = "2026-01-01T00:00:00.000Z";
 const reviewed = (text: string) => createReviewedText(text, "Verifier", REVIEWED_AT);
@@ -266,6 +271,99 @@ export interface CanaryResult {
   problems: string[];
 }
 
+export function createCanaryOverlay(source: PrivateArchive = createCanaryArchive()): PrivateContentOverlay {
+  const note = SENTINELS.privateNote;
+  return {
+    kind: "private-content-overlay",
+    schemaVersion: source.schemaVersion,
+    archiveId: source.archiveId,
+    locale: "de",
+    generatedAt: source.generatedAt,
+    title: OVERLAY_PUBLIC_CONTROL,
+    subtitle: `Übersetzt von ${SENTINELS.livingName}`,
+    people: {
+      p_living: {
+        summary: reviewed(EVERYTHING),
+        notableHighlight: reviewed(EVERYTHING),
+        warmWith: reviewed(EVERYTHING),
+        privateSummary: EVERYTHING,
+        occupation: EVERYTHING,
+        branch: EVERYTHING,
+      },
+      p_presumed: {
+        summary: reviewed(note),
+        occupation: note,
+        branch: note,
+      },
+      p_ancestor: {
+        // Tampered review hash must fail closed; draft fields must never project.
+        summary: { ...reviewed("Geprüfte Kurzbiografie."), text: note },
+        privateSummary: note,
+        privateHighlight: note,
+        privateWarmWith: note,
+        notableHighlight: reviewed(
+          `Wohnte bei ${SENTINELS.livingName}, ${SENTINELS.email}, ${SENTINELS.phone}, ${SENTINELS.address}, ${SENTINELS.ssn}`,
+        ),
+        warmWith: reviewed(`Frage ${SENTINELS.livingName}`),
+        occupation: `Nachbar von ${SENTINELS.livingName}`,
+      },
+    },
+    stories: {
+      st_living: {
+        title: SENTINELS.livingName,
+        subtitle: EVERYTHING,
+        summary: reviewed(EVERYTHING),
+        body: reviewed(EVERYTHING),
+      },
+      st_unreviewed: {
+        title: note,
+        summary: reviewed(note),
+        body: reviewed(note),
+      },
+      st_ancestor: {
+        title: `${OVERLAY_PUBLIC_CONTROL} Geschichte`,
+        subtitle: `Von ${SENTINELS.livingName}`,
+        summary: reviewed("Eine dokumentierte Überfahrt."),
+        body: { ...reviewed("Eine sichere Geschichte."), text: note },
+        privateBody: note,
+        citations: [`Erzählt von ${SENTINELS.livingName}`, "Kirchenbuch 1880"],
+      },
+    },
+    mysteries: {
+      my_living: {
+        prompt: reviewed(EVERYTHING),
+        whatWouldUnlock: reviewed(EVERYTHING),
+      },
+    },
+    places: {
+      pl_home: {
+        canonicalName: SENTINELS.address,
+        historicalNames: [SENTINELS.address],
+      },
+    },
+    events: {
+      e_living: {
+        placeLabel: EVERYTHING,
+        description: reviewed(EVERYTHING),
+      },
+      e_presumed: {
+        placeLabel: note,
+        description: reviewed(note),
+      },
+      e_ancestor: {
+        placeLabel: SENTINELS.address,
+        description: reviewed(`Berichtet von ${SENTINELS.livingName}`),
+        privateDescription: note,
+      },
+    },
+    media: {
+      m_family: { caption: reviewed(EVERYTHING) },
+      m_unreviewed: { caption: { ...reviewed("Porträt"), text: note }, privateCaption: note },
+      m_presumed: { caption: reviewed(note) },
+    },
+  };
+}
+
 /** Project the canary archive and look for any planted string in the output. */
 export function checkCanaryBundle(mode: ProjectionMode = "public-strict"): CanaryResult {
   const source = createCanaryArchive();
@@ -278,6 +376,29 @@ export function checkCanaryBundle(mode: ProjectionMode = "public-strict"): Canar
   problems.push(...findPrivateStrings(output).map((what) => `${mode} bundle: ${what}`));
   if (!output.includes(PUBLIC_CONTROL)) {
     problems.push(`${mode} bundle: public control is missing, so the scan proves nothing`);
+  }
+  return { ok: problems.length === 0, bytes: Buffer.byteLength(output), problems };
+}
+
+/** Project the canary overlay and prove no living/private/unreviewed sentinel survives. */
+export function checkCanaryOverlay(mode: ProjectionMode = "public-strict"): CanaryResult {
+  const source = createCanaryArchive();
+  const overlay = createCanaryOverlay(source);
+  const planted = JSON.stringify(overlay);
+  const problems = Object.entries(SENTINELS)
+    .filter(([, value]) => !planted.includes(value))
+    .map(([name]) => `overlay sentinel ${name} was never planted`);
+
+  const projected = projectContentOverlay(source, overlay, { mode, referenceYear: 2026 });
+  const output = JSON.stringify(projected);
+  problems.push(...findPrivateStrings(output).map((what) => `${mode} overlay: ${what}`));
+  if (!output.includes(OVERLAY_PUBLIC_CONTROL)) {
+    problems.push(`${mode} overlay: public control is missing, so the scan proves nothing`);
+  }
+  for (const forbiddenId of ["p_living", "p_presumed", "st_living", "st_unreviewed", "pl_home", "my_living"]) {
+    if (output.includes(forbiddenId)) {
+      problems.push(`${mode} overlay: forbidden protected/unprojected id ${forbiddenId} survived`);
+    }
   }
   return { ok: problems.length === 0, bytes: Buffer.byteLength(output), problems };
 }
@@ -302,6 +423,11 @@ export function runCanaryGate(args: string[]): boolean {
     console.log(`canary ${mode}: ${result.ok ? "ok" : "FAILED"}, ${result.bytes} bytes scanned`);
     for (const problem of result.problems) console.error(`  ${problem}`);
     ok &&= result.ok;
+
+    const overlayResult = checkCanaryOverlay(mode);
+    console.log(`canary overlay ${mode}: ${overlayResult.ok ? "ok" : "FAILED"}, ${overlayResult.bytes} bytes scanned`);
+    for (const problem of overlayResult.problems) console.error(`  ${problem}`);
+    ok &&= overlayResult.ok;
   }
   if (dist === undefined) {
     console.log("canary dist: not scanned (pass --dist=<dir>)");

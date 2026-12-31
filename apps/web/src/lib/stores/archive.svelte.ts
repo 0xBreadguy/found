@@ -1,11 +1,15 @@
 import {
+	applyContentOverlay,
 	createDemoBundle,
 	validatePublishedBundle,
 	type EpistemicGrade,
 	type Place,
 	type PublishedBundle,
+	type PublishedContentOverlay,
 	type ResearchStatus
 } from '@found/core';
+import { DEFAULT_LOCALE, type LocaleCode } from '$lib/i18n';
+import { fetchValidatedOverlay, resolveOverlayUrl } from '$lib/i18n/overlay';
 import {
 	clearOpfs,
 	computeLedgerRows,
@@ -160,12 +164,22 @@ export class ArchiveStore {
 	// Raw on purpose: a bundle is replaced whole, never edited in place, and the
 	// derived views walk it millions of times. Deep proxies made significance
 	// ranking on a 450-person archive take seconds instead of milliseconds.
-	bundle = $state.raw<PublishedBundle | null>(null);
+	private canonicalBundle = $state.raw<PublishedBundle | null>(null);
+	private bundleUrl: string | null = null;
+	activeOverlay = $state.raw<PublishedContentOverlay | null>(null);
 	sourceKind = $state<ArchiveSourceKind>('demo');
 	sourceLabel = $state<string>('');
 	loading = $state<boolean>(false);
 	error = $state<string | null>(null);
 	warnings = $state<string[]>([]);
+
+	readonly bundle = $derived<PublishedBundle | null>(
+		this.canonicalBundle
+			? applyContentOverlay(this.canonicalBundle, this.activeOverlay)
+			: null
+	);
+
+	readonly activeOverlayLocale = $derived<string | null>(this.activeOverlay?.locale ?? null);
 
 	// --- Navigation & perspective state ---
 	activeView = $state<ActiveView>('overview');
@@ -205,6 +219,9 @@ export class ArchiveStore {
 	lastOpfsSaveSucceeded = $state<boolean>(false);
 
 	private initialized = false;
+	private requestedLocale: LocaleCode = DEFAULT_LOCALE;
+	private overlayCache = new Map<string, PublishedContentOverlay>();
+	private overlayRequestSeq = 0;
 
 	// --- Derived computed views ---
 
@@ -215,7 +232,7 @@ export class ArchiveStore {
 	);
 
 	readonly significanceHierarchy = $derived<SignificanceHierarchyView | null>(
-		this.bundle ? computeSignificanceHierarchy(this.bundle) : null
+		this.bundle ? computeSignificanceHierarchy(this.bundle, this.canonicalBundle) : null
 	);
 
 	readonly lineageSides = $derived<LineageSideIndex | null>(
@@ -257,7 +274,8 @@ export class ArchiveStore {
 					branch: this.branchFilter,
 					epistemic: this.epistemicFilter,
 					side: this.sideFilter,
-					lineageSides: this.lineageSides
+					lineageSides: this.lineageSides,
+					canonicalBundle: this.canonicalBundle
 				})
 			: []
 	);
@@ -462,6 +480,7 @@ export class ArchiveStore {
 			view: this.activeView,
 			sourceKind: this.sourceKind,
 			sourceLabel: this.sourceLabel,
+			activeOverlayLocale: this.activeOverlayLocale,
 			archiveId: this.bundle?.archiveId ?? null,
 			archiveTitle: this.bundle?.title ?? null,
 			schemaVersion: this.bundle?.schemaVersion ?? null,
@@ -487,11 +506,16 @@ export class ArchiveStore {
 		bundle: PublishedBundle,
 		sourceKind: ArchiveSourceKind,
 		sourceLabel: string,
-		warnings: string[] = []
+		warnings: string[] = [],
+		bundleUrl: string | null = null
 	): void {
 		// Trees imported without curated branches get one per grandparent line.
 		bundle = withAncestralLines(bundle);
-		this.bundle = bundle;
+		this.canonicalBundle = bundle;
+		this.bundleUrl = bundleUrl;
+		this.activeOverlay = null;
+		this.overlayCache.clear();
+		this.overlayRequestSeq += 1;
 		this.sourceKind = sourceKind;
 		this.sourceLabel = sourceLabel;
 		this.warnings = warnings;
@@ -514,6 +538,57 @@ export class ArchiveStore {
 		this.selectedPlaceId = null;
 		this.selectedMysteryId = null;
 		this.selectedStoryId = null;
+
+		if (bundleUrl && this.requestedLocale !== DEFAULT_LOCALE) {
+			void this.loadOverlayForLocale(this.requestedLocale);
+		}
+	}
+
+	private reconcileBranchFilter(): void {
+		if (this.branchFilter && !this.availableBranches.includes(this.branchFilter)) {
+			this.branchFilter = null;
+		}
+	}
+
+	/**
+	 * Reactively loads (or clears) the optional sibling content overlay for `locale`
+	 * without mutating `canonicalBundle`. Missing files fail silently with zero UI noise.
+	 */
+	async loadOverlayForLocale(locale: LocaleCode): Promise<void> {
+		this.requestedLocale = locale;
+		const seq = ++this.overlayRequestSeq;
+		const canonical = this.canonicalBundle;
+		const url = resolveOverlayUrl(this.bundleUrl, locale);
+
+		if (!canonical || !url) {
+			if (this.activeOverlay !== null) {
+				this.activeOverlay = null;
+				this.reconcileBranchFilter();
+			}
+			return;
+		}
+
+		const cached = this.overlayCache.get(url);
+		if (cached) {
+			if (this.activeOverlay !== cached) {
+				this.activeOverlay = cached;
+				this.reconcileBranchFilter();
+			}
+			return;
+		}
+
+		// Never leave a different language's overlay active while fetching a new one.
+		if (this.activeOverlay !== null && this.activeOverlay.locale !== locale) {
+			this.activeOverlay = null;
+			this.reconcileBranchFilter();
+		}
+
+		const overlay = await fetchValidatedOverlay(url, canonical, locale);
+		if (seq !== this.overlayRequestSeq || this.canonicalBundle !== canonical) return;
+
+		if (overlay) this.overlayCache.set(url, overlay);
+		this.activeOverlay = overlay;
+		this.reconcileBranchFilter();
 	}
 
 	/**
@@ -538,7 +613,7 @@ export class ArchiveStore {
 			if (dataParam) {
 				const overrideBundle = await fetchValidatedBundle(dataParam);
 				if (overrideBundle) {
-					this.applyBundle(overrideBundle, 'family', dataParam);
+					this.applyBundle(overrideBundle, 'family', dataParam, [], dataParam);
 					return;
 				}
 				this.warnings = [
@@ -549,20 +624,38 @@ export class ArchiveStore {
 			if (import.meta.env.DEV) {
 				const localPreview = await fetchValidatedBundle('/local-preview/published-bundle.json');
 				if (localPreview) {
-					this.applyBundle(localPreview, 'family', '/local-preview/published-bundle.json');
+					this.applyBundle(
+						localPreview,
+						'family',
+						'/local-preview/published-bundle.json',
+						[],
+						'/local-preview/published-bundle.json'
+					);
 					return;
 				}
 			}
 
 			const family = await fetchValidatedBundle('/family/published-bundle.json');
 			if (family) {
-				this.applyBundle(family, 'family', '/family/published-bundle.json');
+				this.applyBundle(
+					family,
+					'family',
+					'/family/published-bundle.json',
+					[],
+					'/family/published-bundle.json'
+				);
 				return;
 			}
 
 			const staticDemo = await fetchValidatedBundle('/demo/published-bundle.json');
 			if (staticDemo) {
-				this.applyBundle(staticDemo, 'demo', '/demo/published-bundle.json');
+				this.applyBundle(
+					staticDemo,
+					'demo',
+					'/demo/published-bundle.json',
+					[],
+					'/demo/published-bundle.json'
+				);
 				return;
 			}
 

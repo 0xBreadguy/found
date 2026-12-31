@@ -27,11 +27,11 @@ Usage:
   found audit --input=<private.json> [--reference-year=YYYY]
       Check an archive for cycles, dangling references and impossible chronology. Exits 1 on errors.
 
-  found export --input=<private.json> --out=<bundle.json> [--mode=public-strict|family-passcode] [--reference-year=YYYY]
-      Project a private archive to a published bundle and re-check the output for PII. Exits 1 (writing nothing) on any finding.
+  found export --input=<private.json> --out=<bundle.json> [--mode=public-strict|family-passcode] [--reference-year=YYYY] [--overlay=<overlay.json>] [--overlays-dir=<dir>]
+      Project a private archive (and any optional content overlays) to published outputs and re-check for PII. Exits 1 (writing nothing) on any finding.
 
-  found review-deceased --input=<private.json> --out=<reviewed.json> --reviewer=<name> [--reference-year=YYYY] [--consent-living-ids=id1,id2]
-      Scrub PII/living mentions from provably deceased text/media and stamp ReviewedText hashes.
+  found review-deceased --input=<private.json> --out=<reviewed.json> --reviewer=<name> [--reference-year=YYYY] [--consent-living-ids=id1,id2] [--overlay-in=<draft.json> --overlay-out=<reviewed-overlay.json>]
+      Scrub PII/living mentions from provably deceased text/media (and an optional draft overlay) and stamp ReviewedText hashes.
 
   found intake pull --endpoint=<url> [--token=<owner-token>] --out=<dir> [--ack]
       Download quarantined family submissions into <dir>/intake/<id>/ and write <dir>/intake-index.json.

@@ -442,6 +442,180 @@ export type PublishedBundle = PublishedBundleData & {
   readonly [PUBLIC_BUNDLE_BRAND]: "verified-projection";
 };
 
+// --- Optional Localized Archive Content Overlays ---
+
+export interface PrivateContradictionOverlay {
+  title?: string;
+  claim?: ReviewedText;
+  resolution?: ReviewedText;
+  /** Unreviewed draft fields — never auto-published */
+  privateClaim?: string;
+  privateResolution?: string;
+}
+
+export interface PrivatePersonOverlay {
+  summary?: ReviewedText;
+  notableHighlight?: ReviewedText;
+  warmWith?: ReviewedText;
+  /** Unreviewed draft fields — never auto-published */
+  privateSummary?: string;
+  privateHighlight?: string;
+  privateWarmWith?: string;
+  occupation?: string;
+  branch?: string;
+  significance?: {
+    label?: string;
+    reason?: string;
+  };
+  contradictions?: Record<string, PrivateContradictionOverlay>;
+}
+
+export interface PrivateStoryOverlay {
+  title?: string;
+  subtitle?: string;
+  era?: string;
+  region?: string;
+  summary?: ReviewedText;
+  body?: ReviewedText;
+  /** Unreviewed draft fields — never auto-published */
+  privateSummary?: string;
+  privateBody?: string;
+  citations?: string[];
+}
+
+export interface PrivateMysteryOverlay {
+  prompt?: ReviewedText;
+  whatWouldUnlock?: ReviewedText;
+  /** Unreviewed draft fields — never auto-published */
+  privatePrompt?: string;
+  privateWhatWouldUnlock?: string;
+  branch?: string;
+  regionHint?: string;
+  eraHint?: string;
+}
+
+export interface PrivatePlaceOverlay {
+  canonicalName?: string;
+  historicalNames?: string[];
+  locality?: string;
+  county?: string;
+  region?: string;
+  country?: string;
+}
+
+export interface PrivateEventOverlay {
+  placeLabel?: string;
+  description?: ReviewedText;
+  /** Unreviewed draft field — never auto-published */
+  privateDescription?: string;
+}
+
+export interface PrivateMediaOverlay {
+  caption?: ReviewedText;
+  /** Unreviewed draft field — never auto-published */
+  privateCaption?: string;
+}
+
+export interface PrivateContentOverlay {
+  kind: "private-content-overlay";
+  schemaVersion: number;
+  archiveId: string;
+  /** Canonical lowercase BCP 47 locale tag matching overlay-<locale>.json (e.g. "de", "pt-br") */
+  locale: string;
+  generatedAt: string;
+  title?: string;
+  subtitle?: string;
+  people?: Record<string, PrivatePersonOverlay>;
+  stories?: Record<string, PrivateStoryOverlay>;
+  mysteries?: Record<string, PrivateMysteryOverlay>;
+  places?: Record<string, PrivatePlaceOverlay>;
+  events?: Record<string, PrivateEventOverlay>;
+  media?: Record<string, PrivateMediaOverlay>;
+}
+
+export interface PublicContradictionOverlay {
+  title?: string;
+  claim?: string;
+  resolution?: string;
+}
+
+export interface PublicPersonOverlay {
+  summary?: string;
+  notableHighlight?: string;
+  warmWith?: string;
+  occupation?: string;
+  branch?: string;
+  significance?: {
+    label?: string;
+    reason?: string;
+  };
+  contradictions?: Record<string, PublicContradictionOverlay>;
+}
+
+export interface PublicStoryOverlay {
+  title?: string;
+  subtitle?: string;
+  era?: string;
+  region?: string;
+  summary?: string;
+  body?: string;
+  citations?: string[];
+}
+
+export interface PublicMysteryOverlay {
+  prompt?: string;
+  whatWouldUnlock?: string;
+  branch?: string;
+  regionHint?: string;
+  eraHint?: string;
+}
+
+export interface PublicPlaceOverlay {
+  canonicalName?: string;
+  historicalNames?: string[];
+  locality?: string;
+  county?: string;
+  region?: string;
+  country?: string;
+}
+
+export interface PublicEventOverlay {
+  placeLabel?: string;
+  description?: string;
+}
+
+export interface PublicMediaOverlay {
+  caption?: string;
+}
+
+declare const PUBLIC_OVERLAY_BRAND: unique symbol;
+
+export interface PublishedContentOverlayData {
+  kind: "published-content-overlay";
+  schemaVersion: number;
+  archiveId: string;
+  /** Canonical lowercase BCP 47 locale tag matching overlay-<locale>.json (e.g. "de", "pt-br") */
+  locale: string;
+  projectionMode: ProjectionMode;
+  generatedAt: string;
+  title?: string;
+  subtitle?: string;
+  people?: Record<string, PublicPersonOverlay>;
+  stories?: Record<string, PublicStoryOverlay>;
+  mysteries?: Record<string, PublicMysteryOverlay>;
+  places?: Record<string, PublicPlaceOverlay>;
+  events?: Record<string, PublicEventOverlay>;
+  media?: Record<string, PublicMediaOverlay>;
+}
+
+/**
+ * Branded type ensuring renderers only accept localized content overlays produced
+ * through the verified privacy projection pipeline (or validated JSON loader).
+ */
+export type PublishedContentOverlay = PublishedContentOverlayData & {
+  readonly [PUBLIC_OVERLAY_BRAND]: "verified-overlay-projection";
+};
+
 // --- Family Intake, Dispute & Suggestion Protocol ---
 
 export type IntakeKind = "document" | "dispute" | "node_suggestion";

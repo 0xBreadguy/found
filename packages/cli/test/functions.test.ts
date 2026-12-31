@@ -183,8 +183,15 @@ describe("passcode middleware", () => {
       expect(await response.json()).toMatchObject({ ok: false, error: "unauthorized" });
     }
 
-    // The bundle and app code are gated too, not just HTML.
-    for (const path of ["/_app/immutable/entry/start.js", "/local-preview/published-bundle.json", "/demo/published-bundle.json"]) {
+    // The bundle, overlays and app code are gated too, not just HTML.
+    for (const path of [
+      "/_app/immutable/entry/start.js",
+      "/local-preview/published-bundle.json",
+      "/demo/published-bundle.json",
+      "/family/published-bundle.json",
+      "/family/overlay-de.json",
+      "/local-preview/overlay-de.json",
+    ]) {
       const asset = context(get(path), env);
       expect((await middleware(asset)).status).toBe(401);
       expect(asset.passedThrough()).toBe(false);

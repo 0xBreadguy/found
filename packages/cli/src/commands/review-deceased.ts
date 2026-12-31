@@ -17,8 +17,8 @@ import {
   scanner,
   verifyReviewedText,
 } from "@found/core";
-import { CliError, EXIT_USAGE, parseFlags, parseYear, writeJsonAtomic } from "../lib/cli-kit";
-import { readPrivateArchive } from "../lib/archive-file";
+import { CliError, EXIT_USAGE, canonicalPath, canonicalWritePath, parseFlags, parseYear, writeJsonAtomic } from "../lib/cli-kit";
+import { readPrivateArchive, readPrivateContentOverlay } from "../lib/archive-file";
 
 export function runReviewDeceased(argv: string[]): number {
   const flags = parseFlags(argv, {
@@ -27,7 +27,26 @@ export function runReviewDeceased(argv: string[]): number {
     reviewer: { type: "string", required: true },
     "reference-year": { type: "string" },
     "consent-living-ids": { type: "string" },
+    "overlay-in": { type: "string" },
+    "overlay-out": { type: "string" },
   });
+
+  if (Boolean(flags["overlay-in"]) !== Boolean(flags["overlay-out"])) {
+    throw new CliError("--overlay-in and --overlay-out must be provided together.", EXIT_USAGE);
+  }
+  if (flags["overlay-out"] && flags["overlay-in"]) {
+    const resolvedOut = canonicalWritePath(flags.out);
+    const resolvedOverlayOut = canonicalWritePath(flags["overlay-out"]);
+    if (resolvedOverlayOut === resolvedOut) {
+      throw new CliError("--overlay-out must not collide with --out.", EXIT_USAGE);
+    }
+    if (resolvedOverlayOut === canonicalPath(flags.input)) {
+      throw new CliError("--overlay-out must not overwrite --input.", EXIT_USAGE);
+    }
+    if (resolvedOut === canonicalPath(flags["overlay-in"])) {
+      throw new CliError("--out must not overwrite --overlay-in.", EXIT_USAGE);
+    }
+  }
 
   const reviewer = flags.reviewer.trim();
   if (!reviewer) throw new CliError("--reviewer must be non-empty.");
@@ -40,6 +59,13 @@ export function runReviewDeceased(argv: string[]): number {
   );
 
   const archive = readPrivateArchive(flags.input);
+  const overlay = flags["overlay-in"] ? readPrivateContentOverlay(flags["overlay-in"]) : undefined;
+  if (overlay && overlay.archiveId !== archive.archiveId) {
+    throw new CliError(
+      `Overlay archiveId "${overlay.archiveId}" does not match archive "${archive.archiveId}". Nothing was written.`,
+      EXIT_USAGE,
+    );
+  }
 
   // Validate the full consent list before mutating anything or writing output.
   if (consentIds.size > 0) {
@@ -65,7 +91,12 @@ export function runReviewDeceased(argv: string[]): number {
   const hidden = new Set<string>();
   const decisions = explainLivingStatuses(archive, referenceYear);
 
+  const privateIdentifiers: string[] = [];
   for (const p of archive.people) {
+    for (const id of p.privateIdentifiers ?? []) {
+      const value = id.value.trim();
+      if (value) privateIdentifiers.push(value);
+    }
     if (consentIds.has(p.id)) {
       p.consentedForFamilyView = true;
     }
@@ -73,8 +104,10 @@ export function runReviewDeceased(argv: string[]): number {
     else if (p.restriction || !p.consentedForFamilyView) hidden.add(p.id);
   }
   const hiddenLivingNames = collectProtectedLivingNames(archive.people, hidden);
+  // Redact living names only; privateIdentifiers must fail closed in scan() rather than
+  // being rewritten into false "[living relative]" prose.
   const redact = redactor(hiddenLivingNames);
-  const scan = scanner(hiddenLivingNames);
+  const scan = scanner(privateIdentifiers.concat(hiddenLivingNames));
 
   const cleanStamp = (raw?: string) => {
     if (!raw?.trim()) return undefined;
@@ -167,9 +200,145 @@ export function runReviewDeceased(argv: string[]): number {
     }
   }
 
+  let stampedOverlayFields = 0;
+  if (overlay && flags["overlay-out"]) {
+    const deceasedStories = new Set(
+      archive.stories
+        .filter((s) => s.personIds.every((id) => deceasedIds.has(id)))
+        .map((s) => s.id),
+    );
+    const deceasedEvents = new Set(
+      archive.events
+        .filter((e) => !e.privateOnly && e.personIds.length > 0 && e.personIds.every((id) => deceasedIds.has(id)))
+        .map((e) => e.id),
+    );
+    const deceasedMedia = new Set(
+      archive.media
+        .filter((m) => m.exifStripped === true && m.mentions.length > 0 && m.mentions.every((id) => deceasedIds.has(id)))
+        .map((m) => m.id),
+    );
+    const deceasedMysteryIds = new Set(
+      [...deceasedIds].map((id) => `m_${id}`),
+    );
+
+    for (const [personId, entry] of Object.entries(overlay.people ?? {})) {
+      if (!deceasedIds.has(personId) || !entry) continue;
+      const rawSummary = entry.privateSummary || entry.summary?.text;
+      if ((!entry.summary || !verifyReviewedText(entry.summary)) && rawSummary) {
+        const rt = cleanStamp(rawSummary);
+        if (rt) {
+          entry.summary = rt;
+          stampedOverlayFields++;
+        }
+      }
+      const rawHighlight = entry.privateHighlight || entry.notableHighlight?.text;
+      if ((!entry.notableHighlight || !verifyReviewedText(entry.notableHighlight)) && rawHighlight) {
+        const rt = cleanStamp(rawHighlight);
+        if (rt) {
+          entry.notableHighlight = rt;
+          stampedOverlayFields++;
+        }
+      }
+      const rawWarm = entry.privateWarmWith || entry.warmWith?.text;
+      if ((!entry.warmWith || !verifyReviewedText(entry.warmWith)) && rawWarm) {
+        const rt = cleanStamp(rawWarm);
+        if (rt) {
+          entry.warmWith = rt;
+          stampedOverlayFields++;
+        }
+      }
+      for (const c of Object.values(entry.contradictions ?? {})) {
+        const rawClaim = c.privateClaim || c.claim?.text;
+        if ((!c.claim || !verifyReviewedText(c.claim)) && rawClaim) {
+          const rt = cleanStamp(rawClaim);
+          if (rt) {
+            c.claim = rt;
+            stampedOverlayFields++;
+          }
+        }
+        const rawResolution = c.privateResolution || c.resolution?.text;
+        if ((!c.resolution || !verifyReviewedText(c.resolution)) && rawResolution) {
+          const rt = cleanStamp(rawResolution);
+          if (rt) {
+            c.resolution = rt;
+            stampedOverlayFields++;
+          }
+        }
+      }
+    }
+
+    for (const [storyId, entry] of Object.entries(overlay.stories ?? {})) {
+      if (!deceasedStories.has(storyId) || !entry) continue;
+      const rawSummary = entry.privateSummary || entry.summary?.text;
+      if ((!entry.summary || !verifyReviewedText(entry.summary)) && rawSummary) {
+        const rt = cleanStamp(rawSummary);
+        if (rt) {
+          entry.summary = rt;
+          stampedOverlayFields++;
+        }
+      }
+      const rawBody = entry.privateBody || entry.body?.text;
+      if ((!entry.body || !verifyReviewedText(entry.body)) && rawBody) {
+        const rt = cleanStamp(rawBody);
+        if (rt) {
+          entry.body = rt;
+          stampedOverlayFields++;
+        }
+      }
+    }
+
+    for (const [mysteryId, entry] of Object.entries(overlay.mysteries ?? {})) {
+      if (!deceasedMysteryIds.has(mysteryId) || !entry) continue;
+      const rawPrompt = entry.privatePrompt || entry.prompt?.text;
+      if ((!entry.prompt || !verifyReviewedText(entry.prompt)) && rawPrompt) {
+        const rt = cleanStamp(rawPrompt);
+        if (rt) {
+          entry.prompt = rt;
+          stampedOverlayFields++;
+        }
+      }
+      const rawUnlock = entry.privateWhatWouldUnlock || entry.whatWouldUnlock?.text;
+      if ((!entry.whatWouldUnlock || !verifyReviewedText(entry.whatWouldUnlock)) && rawUnlock) {
+        const rt = cleanStamp(rawUnlock);
+        if (rt) {
+          entry.whatWouldUnlock = rt;
+          stampedOverlayFields++;
+        }
+      }
+    }
+
+    for (const [eventId, entry] of Object.entries(overlay.events ?? {})) {
+      if (!deceasedEvents.has(eventId) || !entry) continue;
+      const rawDesc = entry.privateDescription || entry.description?.text;
+      if ((!entry.description || !verifyReviewedText(entry.description)) && rawDesc) {
+        const rt = cleanStamp(rawDesc);
+        if (rt) {
+          entry.description = rt;
+          stampedOverlayFields++;
+        }
+      }
+    }
+
+    for (const [mediaId, entry] of Object.entries(overlay.media ?? {})) {
+      if (!deceasedMedia.has(mediaId) || !entry) continue;
+      const rawCaption = entry.privateCaption || entry.caption?.text;
+      if ((!entry.caption || !verifyReviewedText(entry.caption)) && rawCaption) {
+        const rt = cleanStamp(rawCaption);
+        if (rt) {
+          entry.caption = rt;
+          stampedOverlayFields++;
+        }
+      }
+    }
+
+    writeJsonAtomic(flags["overlay-out"], overlay);
+  }
+
   writeJsonAtomic(flags.out, archive);
   console.log(
-    `Stamped reviewed deceased records (${reviewer}): summaries=${stampedPeople}, mysteries=${stampedWarm}, events=${stampedEvents}, media=${stampedMedia}, stories=${stampedStories} -> ${flags.out}`,
+    `Stamped reviewed deceased records (${reviewer}): summaries=${stampedPeople}, mysteries=${stampedWarm}, events=${stampedEvents}, media=${stampedMedia}, stories=${stampedStories}` +
+      (flags["overlay-out"] ? `, overlayFields=${stampedOverlayFields} -> ${flags["overlay-out"]}` : "") +
+      ` -> ${flags.out}`,
   );
   return 0;
 }

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   adaptGenealogySnapshot,
+  applyContentOverlay,
   auditArchive,
   calibrateUncertaintyKm,
   collectProtectedLivingNames,
@@ -14,6 +15,7 @@ import {
   lookupOfflinePlace,
   parseFuzzyDate as date,
   parseGedcomToArchive,
+  projectContentOverlay,
   projectToPublicBundle,
   redactPii,
   redactor,
@@ -22,10 +24,12 @@ import {
   scanTextForPii,
   SchemaDowngradeError,
   streetAddressPattern,
+  validateContentOverlay,
   validatePublishedBundle,
   verifyReviewedText,
-  type PrivatePerson,
   type PrivateArchive,
+  type PrivateContentOverlay,
+  type PrivatePerson,
   type Relationship,
 } from "../src";
 
@@ -976,4 +980,312 @@ test("conflicting open-ended birth stays presumed living and placeholders stay i
     archive(person("p1", { displayName: "Secret Four", livingStatus: "deceased", death: date("1990"), restriction: "PRIVACY" })),
   ].map((item) => JSON.stringify(projectToPublicBundle(item, strict)));
   expect(new Set(variants).size).toBe(1);
+});
+
+test("content overlay projection blocks living people, homonym prose leaks, PII, private identifiers, and unreviewed drafts", () => {
+  const livingDescendant = person("p_living", {
+    displayName: "Arthur Pendelton",
+    givenName: "Arthur",
+    surname: "Pendelton",
+    livingStatus: "living",
+    birth: date("1985"),
+    privateIdentifiers: [{ kind: "other", value: "PRIV-LIVE-901" }],
+  });
+  const consentedLiving = person("p_consented", {
+    displayName: "Clara Bright",
+    livingStatus: "living",
+    consentedForFamilyView: true,
+    birth: date("1990"),
+  });
+  const homonymAncestor = person("p_homonym", {
+    displayName: "Arthur Pendelton",
+    givenName: "Arthur",
+    surname: "Pendelton",
+    livingStatus: "deceased",
+    researchStatus: "cold",
+    birth: date("1840"),
+    death: date("1910"),
+    birthPlaceId: "pl_old",
+    deathPlaceId: "pl_new",
+    occupation: "Clockmaker",
+    branch: "Pendelton",
+    publicSummary: reviewed("Deceased clockmaker."),
+    reviewedWarmWith: reviewed("Find the 1840 baptism record."),
+    reviewedHighlight: reviewed("Built the town clock."),
+    significance: { tier: 2, label: "Turning point", reason: "Crossed the Atlantic", score: 75 },
+    privateIdentifiers: [
+      { kind: "draft_serial", value: "DRAFT-7744-Z" },
+      { kind: "other", value: "A7K" },
+    ],
+    contradictions: [
+      {
+        id: "c_age",
+        title: "Birth year",
+        claim: "1840",
+        resolution: "Confirmed 1840",
+        status: "resolved",
+        reviewedClaim: reviewed("1840"),
+        reviewedResolution: reviewed("Confirmed 1840"),
+      },
+      {
+        id: "c_Arthur_Pendelton",
+        title: "Unsafe id",
+        claim: "1840",
+        resolution: "Confirmed",
+        status: "open",
+        reviewedClaim: reviewed("1840"),
+        reviewedResolution: reviewed("Confirmed"),
+      },
+    ],
+  });
+  const cleanAncestor = person("p_clean", {
+    displayName: "Hanna Weber",
+    livingStatus: "deceased",
+    researchStatus: "cold",
+    birth: date("1852"),
+    death: date("1924"),
+    birthPlaceId: "pl_old",
+    publicSummary: reviewed("Weaver from Baden."),
+    reviewedWarmWith: reviewed("Check Baden parish book."),
+    reviewedHighlight: reviewed("Founded the family workshop."),
+  });
+
+  const a = archive(livingDescendant, consentedLiving, homonymAncestor, cleanAncestor);
+  a.places = [
+    {
+      id: "pl_old",
+      canonicalName: "Freiburg, Baden, Germany",
+      country: "Germany",
+      precision: "city",
+      lat: 47.99,
+      lng: 7.85,
+      uncertaintyRadiusKm: 8,
+    },
+    {
+      id: "pl_new",
+      canonicalName: "St. Louis, Missouri, United States",
+      country: "United States",
+      precision: "city",
+      lat: 38.63,
+      lng: -90.2,
+      uncertaintyRadiusKm: 8,
+    },
+  ];
+  a.stories = [
+    {
+      id: "st_crossing",
+      title: "The Crossing",
+      subtitle: "1872 voyage",
+      era: "1870s",
+      region: "Baden",
+      tag: "migration",
+      personIds: ["p_clean"],
+      placeIds: ["pl_old"],
+      summary: "Left Baden in 1872.",
+      body: "Sailed west in 1872.",
+      reviewedSummary: reviewed("Left Baden in 1872."),
+      reviewedBody: reviewed("Sailed west in 1872."),
+    },
+  ];
+  a.events = [
+    {
+      id: "ev_birth",
+      personIds: ["p_clean"],
+      kind: "birth",
+      date: date("1852"),
+      placeId: "pl_old",
+      placeLabel: "Freiburg, Baden",
+      reviewedDescription: reviewed("Born in Freiburg."),
+      epistemic: "documented",
+    },
+  ];
+  a.media = [
+    {
+      id: "med_1",
+      category: "portrait",
+      src: "evidence/portraits/hanna.jpg",
+      mimeType: "image/jpeg",
+      privateCaption: "Hanna portrait",
+      reviewedCaption: reviewed("Portrait of Hanna"),
+      mentions: ["p_clean"],
+      exifStripped: true,
+    },
+  ];
+
+  const bundle = projectToPublicBundle(a, strict);
+  // Sanity check: deceased homonym keeps own displayName in canonical bundle.
+  expect(bundle.people.find((p) => p.id === "p_homonym")?.displayName).toBe("Arthur Pendelton");
+
+  const privateOverlay: PrivateContentOverlay = {
+    kind: "private-content-overlay",
+    schemaVersion: 1,
+    archiveId: a.archiveId,
+    locale: "de",
+    generatedAt: "2026-01-02T00:00:00Z",
+    title: "Das Familienarchiv",
+    subtitle: "Erstellt für Arthur Pendelton", // homonym living name -> MUST be dropped
+    people: {
+      p_living: { summary: reviewed("Darf niemals erscheinen."), occupation: "Geheim" },
+      p_consented: { summary: reviewed("Auch lebende Personen erhalten keinen Overlay.") },
+      p_homonym: {
+        // Mentions hidden living homonym -> MUST be blocked in overlay!
+        summary: reviewed("Arthur Pendelton war Uhrmacher."),
+        // Mentions deceased privateIdentifier -> MUST be blocked!
+        notableHighlight: reviewed("Registriert unter DRAFT-7744-Z."),
+        // Tampered ReviewedText hash -> MUST be blocked!
+        warmWith: { ...reviewed("Sauber"), text: "Nachträglich geändert" },
+        privateSummary: "Ungeprüfter Entwurf",
+        occupation: "Uhrmacher",
+        branch: "Linie Pendelton",
+        significance: { label: "Wendepunkt", reason: "Überquerte den Atlantik" },
+        contradictions: {
+          c_age: {
+            title: "Geburtsjahr",
+            claim: reviewed("1840"),
+            resolution: reviewed("Bestätigt 1840"),
+          },
+          c_nonexistent: { title: "Phantom" },
+        },
+      },
+      p_clean: {
+        summary: reviewed("Weberin aus Baden."),
+        notableHighlight: reviewed("Gründete die Familienwerkstatt."),
+        warmWith: reviewed("Kirchenbuch in Baden prüfen."),
+        occupation: "Weberin",
+        branch: "Code A7K", // short privateIdentifier -> MUST be blocked
+      },
+    },
+    stories: {
+      st_crossing: {
+        title: "Die Überfahrt",
+        subtitle: "Reise 1872",
+        era: "1870er",
+        region: "Baden",
+        summary: reviewed("Verließ Baden im Jahr 1872."),
+        body: reviewed("Segelte 1872 nach Westen."),
+        privateBody: "Geheimer Entwurf",
+        citations: ["Passagierliste 1872", "Kontakt 555-019-9988"],
+      },
+      st_missing: { title: "Dangling" },
+    },
+    mysteries: {
+      m_p_clean: {
+        prompt: reviewed("Was ist über Hannas Eltern bekannt?"),
+        eraHint: "1850er",
+      },
+    },
+    places: {
+      pl_old: {
+        canonicalName: "Freiburg, Baden, Deutschland",
+        country: "Deutschland",
+      },
+      pl_new: {
+        canonicalName: "St. Louis, Missouri, Vereinigte Staaten",
+        country: "Vereinigte Staaten",
+      },
+    },
+    events: {
+      ev_birth: {
+        placeLabel: "Freiburg im Breisgau",
+        description: reviewed("In Freiburg geboren."),
+        privateDescription: "Ungeprüft",
+      },
+    },
+    media: {
+      med_1: {
+        caption: reviewed("Porträt von Hanna"),
+        privateCaption: "Ungeprüft",
+      },
+    },
+  };
+
+  const overlay = projectContentOverlay(a, privateOverlay, strict);
+  const serialized = JSON.stringify(overlay);
+  expect(overlay.title).toBe("Das Familienarchiv");
+  expect(overlay.subtitle).toBeUndefined();
+  expect(overlay.people?.p_living).toBeUndefined();
+  expect(overlay.people?.p_consented).toBeUndefined();
+  expect(overlay.people?.p_homonym?.summary).toBeUndefined();
+  expect(overlay.people?.p_homonym?.notableHighlight).toBeUndefined();
+  expect(overlay.people?.p_homonym?.warmWith).toBeUndefined();
+  expect(overlay.people?.p_homonym?.occupation).toBe("Uhrmacher");
+  expect(overlay.people?.p_homonym?.contradictions?.c_age?.title).toBe("Geburtsjahr");
+  expect(overlay.people?.p_homonym?.contradictions?.c_nonexistent).toBeUndefined();
+  expect(bundle.people.find((p) => p.id === "p_homonym")?.contradictions?.map((c) => c.id)).toEqual(["c_age"]);
+  expect(overlay.people?.p_clean?.branch).toBeUndefined();
+  expect(overlay.stories?.st_crossing?.citations).toEqual(["Passagierliste 1872"]);
+  expect(overlay.stories?.st_missing).toBeUndefined();
+  expect(serialized).not.toContain("Arthur Pendelton");
+  expect(serialized).not.toContain("DRAFT-7744-Z");
+  expect(serialized).not.toContain("A7K");
+  expect(serialized).not.toContain("PRIV-LIVE-901");
+  expect(serialized).not.toContain("Ungeprüft");
+  expect(serialized).not.toContain("Nachträglich");
+  expect(serialized).not.toContain("555-019-9988");
+
+  // Even in family-passcode mode, consenting living people never get overlay entries.
+  const familyOverlay = projectContentOverlay(a, privateOverlay, family);
+  expect(familyOverlay.projectionMode).toBe("family-passcode");
+  expect(familyOverlay.people?.p_consented).toBeUndefined();
+
+  // Pure non-mutating application & canonical preservation.
+  const canonicalBefore = JSON.stringify(bundle);
+  const localized = applyContentOverlay(bundle, overlay);
+  expect(JSON.stringify(bundle)).toBe(canonicalBefore);
+  expect(localized.title).toBe("Das Familienarchiv");
+  expect(localized.people.find((p) => p.id === "p_clean")?.summary).toBe("Weberin aus Baden.");
+  expect(localized.people.find((p) => p.id === "p_homonym")?.summary).toBe("Deceased clockmaker.");
+  expect(localized.people.find((p) => p.id === "p_homonym")?.significance?.label).toBe("Wendepunkt");
+  expect(localized.stories[0]?.title).toBe("Die Überfahrt");
+  expect(localized.mysteries.find((m) => m.id === "m_p_clean")).toMatchObject({
+    prompt: "Was ist über Hannas Eltern bekannt?",
+    whatWouldUnlock: "Kirchenbuch in Baden prüfen.",
+    regionHint: "Freiburg, Baden, Deutschland",
+    eraHint: "1850er",
+  });
+  expect(localized.places.find((p) => p.id === "pl_old")?.country).toBe("Deutschland");
+  expect(localized.corridors[0]).toMatchObject({
+    fromLabel: "Freiburg, Baden, Deutschland",
+    toLabel: "St. Louis, Missouri, Vereinigte Staaten",
+    fromCountry: "Deutschland",
+    toCountry: "Vereinigte Staaten",
+  });
+  expect(localized.stats.byCountry["Deutschland"]).toBe(2);
+  expect(localized.events[0]?.description).toBe("In Freiburg geboren.");
+  expect(localized.media[0]?.caption).toBe("Porträt von Hanna");
+
+  // Refuse applying a family-passcode overlay onto a public-strict bundle.
+  expect(applyContentOverlay(bundle, familyOverlay)).toBe(bundle);
+});
+
+test("validateContentOverlay enforces schema downgrade refusal, strict shape, PII, and bundle referential safety", () => {
+  const b = createDemoBundle();
+  const valid = {
+    kind: "published-content-overlay",
+    schemaVersion: 1,
+    archiveId: b.archiveId,
+    locale: "de",
+    projectionMode: "public-strict",
+    generatedAt: "2026-01-01T00:00:00Z",
+    title: "Demo-Archiv",
+  };
+  expect(validateContentOverlay(valid, b).title).toBe("Demo-Archiv");
+  expect(() => validateContentOverlay({ ...valid, schemaVersion: 2 })).toThrow(SchemaDowngradeError);
+  expect(() => validateContentOverlay({ ...valid, extraKey: "nope" })).toThrow();
+  expect(() => validateContentOverlay({ ...valid, locale: "../de" })).toThrow();
+  expect(() => validateContentOverlay({ ...valid, locale: "DE" })).toThrow();
+  expect(() => validateContentOverlay({ ...valid, title: "   " })).toThrow();
+  expect(() => validateContentOverlay({ ...valid, title: "Email test@example.com" })).toThrow();
+  expect(() => validateContentOverlay({ ...valid, archiveId: "other-archive" }, b)).toThrow();
+  expect(() =>
+    validateContentOverlay({ ...valid, projectionMode: "family-passcode" }, b),
+  ).toThrow();
+
+  const living = b.people.find((p) => p.isLiving || p.isRedactedPlaceholder)!;
+  expect(() =>
+    validateContentOverlay(
+      { ...valid, people: { [living.id]: { occupation: "Should fail" } } },
+      b,
+    ),
+  ).toThrow();
 });
