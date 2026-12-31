@@ -3,6 +3,7 @@ export * from './tree-layout';
 // from './map-engine' by the lazily loaded Atlas view and nowhere else.
 export type * from './map-engine';
 export * from './map-scale';
+export * from './antimeridian';
 export * from './worker-loader';
 export * from './intake-client';
 export * from './dataset-views';

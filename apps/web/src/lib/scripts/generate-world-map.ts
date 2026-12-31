@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { feature } from 'topojson-client';
+import { splitAntimeridianGeometry } from '../engine/antimeridian';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(__dirname, '../../..');
@@ -39,18 +40,20 @@ async function main() {
 		countriesObj
 	) as unknown as GeoJSON.FeatureCollection<GeoJSON.Geometry, { name?: string }>;
 
-	const features = converted.features.map((f) => ({
-		type: 'Feature' as const,
-		id: f.id ?? undefined,
-		properties: {
-			name: typeof f.properties?.name === 'string' ? f.properties.name : ''
-		},
-		geometry: {
-			...f.geometry,
-			coordinates:
-				'coordinates' in f.geometry ? roundCoordsDeep(f.geometry.coordinates) : undefined
-		}
-	}));
+	const features = converted.features.map((f) => {
+		const split = splitAntimeridianGeometry(f.geometry);
+		return {
+			type: 'Feature' as const,
+			id: f.id ?? undefined,
+			properties: {
+				name: typeof f.properties?.name === 'string' ? f.properties.name : ''
+			},
+			geometry: {
+				...split,
+				coordinates: 'coordinates' in split ? roundCoordsDeep(split.coordinates) : undefined
+			}
+		};
+	});
 
 	const output = {
 		type: 'FeatureCollection' as const,
